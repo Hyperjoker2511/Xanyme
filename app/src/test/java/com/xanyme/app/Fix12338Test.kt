@@ -37,54 +37,26 @@ class Fix12338Test {
             ?: error("PlayerScreen.kt not found")
     }
 
-    @Test fun playerCoreIsOneArgumentShell() {
+    @Test fun narrowUnlockDoneEffectOnly() {
         val src = playerScreen()
+        // Signature and remember helpers stay:
+        // no broad Args/Controller/Content split.
+        assertFalse(src.contains("PlayerCoreArgs"))
+        assertFalse(src.contains("PlayerController"))
         assertTrue(src.contains(
-            "internal fun PlayerCore(args: PlayerCoreArgs)"))
-        assertFalse(src.contains(
-            "internal fun PlayerCore(\n    episodeLabel"))
-        // All three entry doors pass one Args holder.
-        assertEquals(3, Regex("PlayerCore\\(PlayerCoreArgs\\(")
-            .findAll(src).count())
-    }
-
-    @Test fun argsControllerUnlockContentExist() {
-        val src = playerScreen()
-        assertTrue(src.contains("internal data class PlayerCoreArgs("))
-        assertTrue(src.contains("internal class PlayerController("))
-        assertTrue(src.contains(
-            "internal fun PlayerUnlockEffect(c: PlayerController)"))
-        assertTrue(src.contains(
-            "internal fun PlayerContent(c: PlayerController)"))
-        // Unlock effect collects its own three flows.
-        val unlock = src.substringAfter(
-            "internal fun PlayerUnlockEffect")
-            .substringBefore("internal fun PlayerContent")
-        assertTrue(unlock.contains("videoServerDoor.collectAsState()"))
-        assertTrue(unlock.contains("completed.collectAsState()"))
-        assertTrue(unlock.contains("pending.collectAsState()"))
-        assertTrue(unlock.contains("c.switchSource("))
-        assertTrue(unlock.contains("c.prepare("))
-    }
-
-    @Test fun controllerOwnsStateAndMethods() {
-        val src = playerScreen()
-        val controller = src.substringAfter(
-            "internal class PlayerController(")
-            .substringBefore("internal fun PlayerUnlockEffect")
-        // State delegates + behaviour methods moved.
-        assertTrue(controller.contains("var videos by"))
-        assertTrue(controller.contains("var exoPlayer by"))
-        assertTrue(controller.contains("fun prepare("))
-        assertTrue(controller.contains("fun switchSource("))
-        assertTrue(controller.contains("fun openUnlockDoor()"))
-        // No composable machinery inside the holder.
-        assertFalse(controller.contains("LaunchedEffect("))
-        assertFalse(controller.contains("collectAsState()"))
-        // Saveable external state rides holders, so
-        // process-death restore is preserved.
-        assertTrue(src.contains("rememberSaveable"))
-        assertTrue(controller.contains("externalDecisionMadeState"))
+            "PlayerUnlockDoneEffect(unlockDoor)"))
+        val helper = java.io.File(
+            "src/main/java/com/xanyme/app/ui/screens/" +
+                "PlayerUnlockEffect.kt"
+        ).readText()
+        assertTrue(helper.contains(
+            "internal fun PlayerUnlockDoneEffect("))
+        assertTrue(helper.contains(
+            "SourceWebUnlock.completed"))
+        assertTrue(helper.contains(
+            "shouldRetrySameSource"))
+        // UnlockDone collection left PlayerCore.
+        assertFalse(src.contains("val unlockDone by"))
     }
 
     @Test fun dedupeTwinsExactSet() {

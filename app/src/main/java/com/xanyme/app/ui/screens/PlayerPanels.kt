@@ -203,6 +203,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+// ============================================================
 // Player panels and chrome
 // Owns: external-player dialogs, settings panel rows, TV/phone chrome bars, episodes/sources panels, skip pill, gestures
 // Must never break: every control works or speaks plainly, D-pad focus order, no dead/silent buttons
@@ -212,13 +213,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 // Deferred split (named, not done here): panel rows
 // into PlayerSheetRows.kt once this UI is
 // phone/TV-proved — moving them mid-redesign is the
-// giant risky rewrite the user ruled out.
-// Split out of the original big file in the code-cleaning
+// giant risky rewrite the owner ruled out.
+// Split out of the original big file in the 1.22.55 code-cleaning
 // update. Behaviour-preserving move only — same package, same
 // names, no logic change. See CODEMAP.md at the repo root.
+// ============================================================
 
 /** One-shot TV focus entry: true only briefly
- * after a page entry; rows claim focus only then. */
+ *  after a page entry; rows claim focus only then. */
 internal val LocalFocusEntryArmed =
     compositionLocalOf { true }
 
@@ -228,6 +230,7 @@ internal val LocalFocusEntryArmed =
  * full screen, episode title, plain message, big focusable
  * choices, primary takes first focus on TV. Back answers
  * [onBack], same as the visible Back door.
+ */
 @Composable
 internal fun ExternalPlayerDialog(
     isTv: Boolean,
@@ -336,7 +339,7 @@ internal fun ExternalPlayerDialog(
 }
 
 /**
- * "Play with" picker:
+ * "Play with" picker (row 192, remembered-player round):
  * the other players that can take this episode, as big
  * rows — known video players first under "Players", every
  * other handler (JioPhotos — it can play videos — and
@@ -349,6 +352,7 @@ internal fun ExternalPlayerDialog(
  * Replaces the system chooser on both faces: unreliable
  * D-pad surface on TV, and its phone pick could never be
  * remembered.
+ */
 @Composable
 internal fun ExternalPlayerPickerDialog(
     choices: List<ExternalPlayer.PlayerChoice>,
@@ -489,6 +493,7 @@ internal fun ExternalPlayerPickerDialog(
  * the list and the other groups report "player" —
  * so no caller changes. Nothing is lost: each row
  * moved to the one group its job belongs to.
+ */
 internal fun normalizePlayerSheetDoor(door: String?): String =
     when (door) {
         "audio", "subs", "speed", "server", "player" -> door
@@ -497,8 +502,8 @@ internal fun normalizePlayerSheetDoor(door: String?): String =
     }
 
 /** Sections a door lands on: a quick door's group
- * sections; the gear door lands on the list, which
- * renders group rows, not sections. */
+ *  sections; the gear door lands on the list, which
+ *  renders group rows, not sections. */
 internal fun playerSheetSectionsForDoor(
     door: String?
 ): List<String> = playerSettingsSectionsForGroup(
@@ -506,7 +511,7 @@ internal fun playerSheetSectionsForDoor(
 )
 
 /**
- * One volume, 0-200%: slider + stepper,
+ * One volume, 0-200% (1.23.22): slider + stepper,
  * the same control at the top of Audio and in
  * Player. Up to 100% is player volume, above it is
  * loudness boost (+6 dB at 200%) — wired onto the
@@ -515,6 +520,7 @@ internal fun playerSheetSectionsForDoor(
  * is not recreated per pixel; the stepper commits
  * at once in 10% steps and is the TV D-pad road.
  * Accent is the viewer's pick, White by default.
+ */
 @Composable
 internal fun VolumePercentControl(
     isTv: Boolean,
@@ -615,6 +621,7 @@ internal fun VolumePercentControl(
  * live inside Quality. TV: D-pad navigable, focus =
  * accent row + clear ring, panel traps focus.
  * Every row is wired to a real consumer in PlayerCore.
+ */
 @OptIn(
     androidx.compose.ui.ExperimentalComposeUiApi::class,
     ExperimentalMaterial3Api::class
@@ -633,9 +640,9 @@ internal fun PlayerSettingsPanel(
     qualityRows: List<com.xanyme.app.data.StreamEngine.QualityPanelRow>,
     // Server group + resolution per row, and the row's
     // original link index (exact duplicates already
-    // collapsed by the caller, ).
+    // collapsed by the caller, row 126).
     // The viewer's server-type preference orders the
-    // Quality groups (hard first by default — user rule).
+    // Quality groups (hard first by default — owner rule).
     qualityPreferredType: String = "hard",
     // The show's saved manual server leads its section.
     qualityPreferredServer: String = "",
@@ -681,19 +688,19 @@ internal fun PlayerSettingsPanel(
     variantManualHeight: Int = 0,
     onVariant: (Int, Int) -> Unit = { _, _ -> },
     // Stated variants per slot from the details
-    // fill: full stated qualities of
+    // fill (1.23.30): full stated qualities of
     // every filled server, resolved on tap only.
     statedVariantsBySlot:
         Map<String, List<ServerVariantQuality>> =
         emptyMap(),
     // slotId, height (0 = bandwidth-only), title,
-    // bitrate (bandwidth identity, ).
+    // bitrate (bandwidth identity, gate P2).
     onStatedVariant: (String, Int, String, Int) -> Unit =
         { _, _, _, _ -> },
     audioOptions: List<TrackOption>,
     onAudio: (TrackOption) -> Unit,
     subtitleOptions: List<TrackOption>,
-    // What this server IS, so the empty-subtitle
+    // What this server IS (1.22.16), so the empty-subtitle
     // note can tell built-in hard subs from a server that
     // carries none: the effective type ("hard"/"soft"/
     // "dub"/""; "local" for a downloaded file, which has
@@ -704,10 +711,10 @@ internal fun PlayerSettingsPanel(
     hardSubbed: Boolean = false,
     currentSubType: String = "",
     hasSubtitleFiles: Boolean = false,
-    // Borrowed subtitle files: named honestly
+    // Borrowed subtitle files (1.22.41): named honestly
     // in the Subtitles section; timing may differ.
     borrowedSubtitlesFrom: String = "",
-    // Best loaded subtitle donor by name,
+    // Best loaded subtitle donor by name (1.23.27),
     // for the no-subtitle note: borrow from THAT
     // server, not a dead end. Blank = none loaded.
     subtitleDonorLabel: String = "",
@@ -822,7 +829,7 @@ internal fun PlayerSettingsPanel(
     onOpenDiagnostics: () -> Unit = {},
     onCopyLatestReport: () -> String = { "" },
     onActivity: () -> Unit = {},
-    // Details fill / Load all: fills
+    // Details fill / Load all (1.23.30): fills
     // automatically after the first frame; this
     // row is manual retry / Stop.
     loadAllRunning: Boolean = false,
@@ -837,15 +844,15 @@ internal fun PlayerSettingsPanel(
     // (cancelDrain + load-all stop in the screen).
     onQualityPick: () -> Unit = {},
     // Persistent in-panel pick outcome/reason
-    // : stays until next tap or close.
+    // (1.23.29): stays until next tap or close.
     pickOutcomeLabel: String = "",
-    // Panel-local honest outcomes: a tap
+    // Panel-local honest outcomes (1.23.30): a tap
     // that cannot start (rate-limit wait row,
     // busy row) still says why in-panel — never
     // a silent no-op / revert.
     onPickOutcome: (String) -> Unit = {}
 ) {
-    // Show-fully Quality: every row the
+    // Show-fully Quality (1.23.25): every row the
     // caller hands in renders — no locked-section
     // union/distinct hides or shrinks a server/quality.
     // Identity carries the link index so exact
@@ -855,7 +862,7 @@ internal fun PlayerSettingsPanel(
     ): String = com.xanyme.app.data.StreamEngine
         .qualityContentId(row) + "|" + row.linkIndex
     // Frozen snapshot while Quality is open
-    // : background arrivals never change
+    // (1.23.27): background arrivals never change
     // rows/counts under the viewer — no ghost,
     // repeats or churn. Explicit Load all refreshes
     // it; re-entering Quality takes a fresh one.
@@ -871,7 +878,7 @@ internal fun PlayerSettingsPanel(
     var qualitySnapshotLoadAllTick by remember(
         qualityUnionKey, initialExpanded
     ) { mutableStateOf(loadAllTick) }
-    // Scroll-idle gate: snapshot
+    // Scroll-idle gate (1.23.29 ghost): snapshot
     // appends defer while the panel list scrolls;
     // the pending tick lands when scroll settles.
     var panelScrollIdle by remember(
@@ -906,7 +913,7 @@ internal fun PlayerSettingsPanel(
         qualityEntryTick, loadAllRunning, loadAllTick,
         // Scroll settling re-runs this so a tick
         // deferred while scrolling lands then
-        // , never consumed unseen.
+        // (gate P1-1), never consumed unseen.
         panelScrollIdle,
         freshQualitySnapshot.rows,
         freshQualitySnapshot.pending,
@@ -966,12 +973,12 @@ internal fun PlayerSettingsPanel(
             policy.serverRowMatchKey(b)
     }
     // Language agreement for server-row identity
-    // : stated languages must agree
+    // (reviewer P2): stated languages must agree
     // before one row may hide or stand in for
     // another. Both unstated agrees (bare vs bare);
     // one side unstated never agrees with a stated
     // language — a bare "AniDB" dropped/working row
-    // is other/unknown language, not check the
+    // is other/unknown language, not proof the
     // "AniDB · Japanese" pending row answered or
     // failed. A multi-language row agrees with a
     // row stating one of its languages.
@@ -994,13 +1001,13 @@ internal fun PlayerSettingsPanel(
             sameServerRow(it.key, name)
         }?.value?.takeIf { it.isNotBlank() }
     // Every pending/failed server stays visible in
-    // its type group: no
+    // its type group (1.23.25 show-fully): no
     // already-working hiding, no pending/failed
     // burial. Dropped-only failures (no typed pending
     // row carries them) stay visible too, count-aware
     // so a failure already shown as a failed pending
     // row is not doubled.
-    // Dedupe by slotId: ready > failed >
+    // Dedupe by slotId (1.23.29): ready > failed >
     // pending, twins distinct. Ready slotIds come
     // from the quality rows' exact slot identity.
     val readySlotIds = effectiveQualityRows
@@ -1035,7 +1042,7 @@ internal fun PlayerSettingsPanel(
         // Ready wins over dropped for one slot:
         // a fill landing must re-run this dedupe,
         // or the stale dropped twin stays shown
-        // beside its ready row.
+        // beside its ready row (gate P1-1).
         readySlotIds
     ) {
         val unmatchedPending = pendingRows.toMutableList()
@@ -1106,7 +1113,7 @@ internal fun PlayerSettingsPanel(
             failedPendingRows.size + droppedOnlyServers.size
         )
     }
-    // Frozen visible order: the
+    // Frozen visible order (1.23.16, row 632): the
     // order is settled when the panel opens; drain
     // arrivals APPEND as their own contiguous block and
     // visible rows never move, re-sort or renumber.
@@ -1151,7 +1158,7 @@ internal fun PlayerSettingsPanel(
                 it.linkIndex == cur.linkIndex
             }
         }
-        // No index-coerce fallback: an
+        // No index-coerce fallback (1.23.29): an
         // unmatched current row ticks NOTHING rather
         // than ticking an arbitrary first/last row.
         byLink
@@ -1219,7 +1226,7 @@ internal fun PlayerSettingsPanel(
     }
     // Fixed-slot row key of the selected server,
     // for exact TV focus restore on Back from its
-    // qualities.
+    // qualities (1.23.30).
     var selectedServerRowKey by remember(
         initialExpanded
     ) { mutableStateOf<String?>(null) }
@@ -1284,12 +1291,12 @@ internal fun PlayerSettingsPanel(
         openedViaList = false
         onActivity()
     }
-    // Panel-local Back: registered
+    // Panel-local Back (1.22.12, row 106): registered
     // inside the panel, last, so it wins over core/nav
     // callbacks; disabled while exiting so the linger
     // never eats the next press.
     // One subpage at a time inside a group
-    // (fit, decoder,...): Back returns to its
+    // (fit, decoder, ...): Back returns to its
     // summary row with focus restored.
     var expanded by remember(group) {
         mutableStateOf<String?>(null)
@@ -1418,7 +1425,7 @@ internal fun PlayerSettingsPanel(
         serverBlocks.associate { block ->
             val isPlayingBlock =
                 block.key == playingServerBlock?.key
-            // Block identity stated once:
+            // Block identity stated once (1.23.37):
             // type from the group words, row language
             // as audio for Dub, subtitle language for
             // sub types — plan dedupe reads these so
@@ -1492,7 +1499,7 @@ internal fun PlayerSettingsPanel(
                 variants = if (!isPlayingBlock) {
                     // Details-filled server: every
                     // stated quality shows; the tap
-                    // resolves that variant.
+                    // resolves that variant (1.23.30).
                     statedOfBlock()
                 } else {
                     // Playing server: manifest variants
@@ -1562,8 +1569,8 @@ internal fun PlayerSettingsPanel(
         val identity = playingIdentityLine(
             type = qualityTypeSectionLabel(nowPlayingType),
             // Actual selected track wins over stated
-            // row language.
-            // Actual only: stated row
+            // row language (1.23.36 stated-vs-actual).
+            // Actual only (1.23.38): stated row
             // language is never dressed as playing.
             audioLanguage = audioOptions
                 .firstOrNull { it.selected }?.label
@@ -1659,7 +1666,7 @@ internal fun PlayerSettingsPanel(
                         )
                     ))
         }
-    // Fixed server slots: ONE list, every
+    // Fixed server slots (1.23.30): ONE list, every
     // listed server in its slot from the start —
     // ready, checking, untried and failed alike.
     // Details fill in place inside the slot;
@@ -1745,7 +1752,7 @@ internal fun PlayerSettingsPanel(
             QualityPage.SERVER_QUALITIES ->
                 // A real quality row always claims:
                 // selected/playing, else the first
-                // row ("quality:now" is
+                // row (gate P2 — "quality:now" is
                 // not a row on this page).
                 selectedBlock?.let { block ->
                     serverQualitiesClaimant(
@@ -1820,7 +1827,7 @@ internal fun PlayerSettingsPanel(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
             .focusProperties { canFocus = false }
-            // Exiting: the scrim stops
+            // Exiting (1.22.11, row 97): the scrim stops
             // eating taps/keys the moment the panel starts
             // closing — the player behind it is live again
             // in the same frame, not after the slide-out.
@@ -1893,7 +1900,7 @@ internal fun PlayerSettingsPanel(
                 // Unified dark overlay surface token (stays dark even in Light theme).
                 .background(com.xanyme.app.ui.theme.PlayerOverlayColors.Surface.copy(alpha = 1f))
                 .panelActivityObserver(onActivity)
-                // Exit-aware containment:
+                // Exit-aware containment (1.22.11, row 97):
                 // open = trap; exiting = non-focusable, no
                 // trap, input consumed (see panelContainment).
                 .panelContainment(exiting)
@@ -1902,7 +1909,7 @@ internal fun PlayerSettingsPanel(
                     if (exiting) {
                         Modifier
                     } else {
-                        // Tap consumer only (fresh
+                        // Tap consumer only (1.22.11 fresh
                         // review): an empty clickable here was
                         // a full-panel DEAD focus stop — D-pad
                         // could land on the panel itself and OK
@@ -2094,7 +2101,7 @@ internal fun PlayerSettingsPanel(
             // Frozen track snapshots on entry: rows
             // never reorder while open; only the
             // selected checkmark updates live.
-            // Remembered options per entry:
+            // Remembered options per entry (1.23.29):
             // cleared on entry, captured at the FIRST
             // non-empty arrival, then frozen — a late
             // track landing never reorders the open
@@ -2130,7 +2137,7 @@ internal fun PlayerSettingsPanel(
                             cur.none { it.key == opt.key }
                         }
                 } else if (group == "subtitles") {
-                    // None live = none shown:
+                    // None live = none shown (1.23.37):
                     // a server switch inside the open
                     // panel must not keep the previous
                     // server's subtitle rows as a stale
@@ -2168,7 +2175,7 @@ internal fun PlayerSettingsPanel(
             androidx.compose.foundation.lazy.LazyColumn(
                 state = panelListState,
                 modifier = Modifier
-                    // Opaque list ground (
+                    // Opaque list ground (1.23.32
                     // ghost): recycled rows scroll
                     // over solid surface, never over
                     // the video/previous frame.
@@ -2755,7 +2762,7 @@ internal fun PlayerSettingsPanel(
                 }
                 QualityPage.SERVER_QUALITIES -> {
                     // Same reserved outcome slot as
-                    // the server list: a
+                    // the server list (1.23.30): a
                     // quality tap's Loading / Playing /
                     // plain failure is visible on the
                     // page it was tapped on — never a
@@ -2888,7 +2895,7 @@ internal fun PlayerSettingsPanel(
                                 ).filter { it.isNotBlank() }
                                     .distinct()
                                     .joinToString(" \u00b7 "),
-                                // One tick user: the
+                                // One tick owner: the
                                 // playing server row
                                 // ticks, Now Playing
                                 // is a summary door.
@@ -2968,7 +2975,7 @@ internal fun PlayerSettingsPanel(
                             )
                         }
                     }
-                    // Fixed slots: one
+                    // Fixed slots (1.23.30): one
                     // list in stable extension order,
                     // failed at the end; details fill
                     // in place, no live re-sort/ghost.
@@ -3051,7 +3058,7 @@ internal fun PlayerSettingsPanel(
                         )
                         // Stated qualities fill the
                         // fixed slot as details land
-                        // , before/without a
+                        // (1.23.30), before/without a
                         // ready block replacing it.
                         val statedHeights =
                             statedVariantsBySlot[row.slotId]
@@ -3062,7 +3069,7 @@ internal fun PlayerSettingsPanel(
                                 .sortedDescending()
                         // Bandwidth-only stated
                         // qualities show by bitrate
-                        // in the slot too.
+                        // in the slot too (gate P2).
                         val statedBandwidth =
                             statedVariantsBySlot[row.slotId]
                                 .orEmpty()
@@ -3111,14 +3118,14 @@ internal fun PlayerSettingsPanel(
                                 }
                             ),
                             // Busy is a chip, never
-                            // a tick (one tick user).
+                            // a tick (one tick owner).
                             selected = false,
                             isTv = isTv,
                             claimFocus =
                                 serverClaimantKey == rowKey,
                             onClick = {
                                 // Every tap answers
-                                // : a wait row
+                                // (1.23.30): a wait row
                                 // says why, a busy row
                                 // says it is loading —
                                 // never a silent no-op.
@@ -5097,8 +5104,8 @@ internal fun PlayerSettingsNote(
 }
 
 /** Row icon tile, picked from the row's own label so
- * every grouped-card row carries an icon without a
- * hundred call sites naming one. */
+ *  every grouped-card row carries an icon without a
+ *  hundred call sites naming one. */
 internal fun playerSettingsRowIcon(label: String): ImageVector {
     val l = label.lowercase()
     return when {
@@ -5166,10 +5173,10 @@ internal fun PlayerSettingsIconTile(
 }
 
 /** Flat YouTube-style summary row: 56dp (52dp TV),
- * plain icon on top-level rows only, grey value +
- * chevron. No card, border or value pill. TV focus
- * = white 14% fill + 2dp accent ring (a white
- * accent never whites out the row/sheet). */
+ *  plain icon on top-level rows only, grey value +
+ *  chevron. No card, border or value pill. TV focus
+ *  = white 14% fill + 2dp accent ring (a white
+ *  accent never whites out the row/sheet). */
 @Composable
 internal fun PlayerSettingsSummaryRow(
     label: String,
@@ -5307,7 +5314,7 @@ internal fun PlayerSettingsGroupHeader(
 }
 
 /** Flat toggle row: label + switch. Unchecked
- * track white 21%; checked = picked accent. */
+ *  track white 21%; checked = picked accent. */
 @Composable
 internal fun PlayerSettingsToggleRow(
     label: String,
@@ -5415,12 +5422,12 @@ internal fun PlayerSettingsToggleRow(
 }
 
 /** Flat choice row: fixed 56dp (52dp TV), one
- * line label + grey one-line detail, ellipsis,
- * single checkmark for selected/playing. No icon
- * tile, card, border, chip or Playing pill.
- * [wrapDetail]/[big]/[plain] kept for call-site
- * compatibility; rows never wrap or grow (ghost
- * fix: fixed height, stable recycling). */
+ *  line label + grey one-line detail, ellipsis,
+ *  single checkmark for selected/playing. No icon
+ *  tile, card, border, chip or Playing pill.
+ *  [wrapDetail]/[big]/[plain] kept for call-site
+ *  compatibility; rows never wrap or grow (ghost
+ *  fix: fixed height, stable recycling). */
 @Composable
 internal fun PlayerSettingsRow(
     label: String,
@@ -5571,8 +5578,8 @@ internal fun PlayerSettingsRow(
 
 
 /**
- * The TV player's ONE chrome (spec §3.7 as corrected by
- * C-N8), split for the transitions pack: the top scrim
+ * The TV player's ONE chrome (1.15.0, spec §3.7 as corrected by
+ * C-N8), split for the transitions pack (1.16.0): the top scrim
  * (title / episode / FILLER badge / the sleep timer's line) is
  * [TvChromeTopBar], the bottom scrim (seek row + the centred
  * Episodes · Audio & subs · Next episode pill row) is
@@ -5584,14 +5591,16 @@ internal fun PlayerSettingsRow(
  * track/settings menu this chrome opens. All metrics are design
  * units via the TV foundation (du/su); the player is fullscreen,
  * so paddings measure from the screen edge.
- * : the "No play/pause button: OK toggles" rule above
- * is RETIRED — it was the convicted root of the the
+ *
+ * 1.17.9: the "No play/pause button: OK toggles" rule above
+ * is RETIRED — it was the convicted root of the owner's
  * "I can't pause the video": OK's toggle only flipped the
  * controls' visibility and never touched the player. The
  * bottom bar now leads its pill row with a real Pause/Play
  * pill, the seek bar's own OK toggles play/pause, and the
  * root anchor's click (TV) pauses/plays while showing the
  * bar. Remote media keys work too (PlayerRootBox).
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvChromeTopBar(
@@ -5599,7 +5608,7 @@ internal fun TvChromeTopBar(
     episodeLabel: String,
     isFillerEpisode: Boolean,
     sleepLabel: String?,
-    // Essentials top row (rows 81-82, user Option
+    // Essentials top row (1.22.9, rows 81-82, owner Option
     // A): Lock / Screen fit / Speed, reached by Up from the
     // seek bar, Down returns to it. They hide with the
     // chrome (this bar only composes inside TvPlayerChrome).
@@ -5622,7 +5631,7 @@ internal fun TvChromeTopBar(
 ) {
     val accent = AccentStore.currentOnDark.color
         // Top scrim: black 87% → 0, padding L48/T36/R48/B56u.
-        // (Defect 1): every edge is at least the safe
+        // 1.17.1 (Defect 1): every edge is at least the safe
         // frame's inset — at the reference scale the design's
         // top (36) and the sides' 48 in design units can
         // under-run a real-dp overscan margin.
@@ -5659,7 +5668,7 @@ internal fun TvChromeTopBar(
                     color = Color.White.copy(alpha = 0.7f),
                     fontSize = su(16f)
                 )
-                // Sleep timer: the remaining time sits
+                // Sleep timer (1.16.0): the remaining time sits
                 // under the episode label, in the title column —
                 // it never shares a line with the title or the
                 // episode name, so nothing can collide with it.
@@ -5771,6 +5780,7 @@ internal fun TvChromeTopBar(
  * seek bar's played / buffered segments mirror real positions
  * and are NOT animated (the pack is explicit) — this slot only
  * rides the wrapper's rise/fade.
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvChromeBottomBar(
@@ -5787,7 +5797,7 @@ internal fun TvChromeBottomBar(
     externalPreparing: Boolean = false,
     onSettings: (() -> Unit)? = null,
     onNextEpisode: (() -> Unit)?,
-    // : the bar finally carries transport — a
+    // 1.17.9: the bar finally carries transport — a
     // Pause/Play pill leads the pill row (the bar's KDoc
     // below records why it had none), and the seek bar's
     // Left/Right step is the viewer's skip-amount setting,
@@ -5798,11 +5808,11 @@ internal fun TvChromeBottomBar(
     timeRemaining: Boolean = false,
     showEpisodesButton: Boolean = true,
     onTogglePlayPause: () -> Unit = {},
-    // consolidation moved Settings/Source/Prev to
+    // 1.22.10 consolidation moved Settings/Source/Prev to
     // the top row; their dead bottom-bar params are gone
     // (fresh review). Seek-Up target = top row restorer —
-    // or Skip while its interval is active (
-    // : seek Up -> Skip -> Up -> top row; Down/Back
+    // or Skip while its interval is active (1.22.11,
+    // row 99: seek Up -> Skip -> Up -> top row; Down/Back
     // escape back to the seek bar).
     topRowRequester: FocusRequester? = null,
     skipGate: FocusGate? = null,
@@ -5820,7 +5830,7 @@ internal fun TvChromeBottomBar(
     }
         // Bottom scrim: black 0 → 87%, padding L48/T44/R48/B34u;
         // seek row, gap 18u, centred control row.
-        // (Defect 1): edges floored at the safe
+        // 1.17.1 (Defect 1): edges floored at the safe
         // frame's insets, as on the top bar.
         val safeFrame = LocalTvSafeFrame.current
         // Player-controls size (Aperture adapt):
@@ -5863,7 +5873,7 @@ internal fun TvChromeBottomBar(
                     downTarget = pillRowRequester,
                     upTarget = if (skipActive && skipGate != null) {
                         // Raw requester, not requesterOrDefault
-                        // : attachment is
+                        // (1.22.11 fresh review): attachment is
                         // a StateFlow, not snapshot state, so
                         // the pill attaching does not recompose
                         // this bar — a bar composed before the
@@ -5901,7 +5911,7 @@ internal fun TvChromeBottomBar(
             }
             Spacer(modifier = Modifier.height(du(18f)))
             Row(
-                // : six stops max, all visible at
+                // 1.22.10: six stops max, all visible at
                 // 960dp, NO horizontal scroll.
                 modifier = Modifier.fillMaxWidth()
                     .focusRequester(pillRowRequester)
@@ -5913,7 +5923,7 @@ internal fun TvChromeBottomBar(
                 horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // : Pause/Play leads the row — the
+                // 1.17.9: Pause/Play leads the row — the
                 // first control, in the focus order the eye
                 // reads (the seek bar above hands Down to
                 // the row; the row starts here).
@@ -5948,16 +5958,18 @@ internal fun TvChromeBottomBar(
  * focus home (the shared seekFocusRequester, so the skip
  * pill's focus hand-off lands here exactly as on the phone
  * slider).
- * : D-pad Left/Right seek by the viewer's SKIP-AMOUNT
+ *
+ * 1.17.9: D-pad Left/Right seek by the viewer's SKIP-AMOUNT
  * SETTING ([skipAmountSec], 5–90 s) — the step was hardcoded
  * ±10 s and the setting was never passed in, which is why
- * the the "Can't skip" sat beside a working-looking bar
+ * the owner's "Can't skip" sat beside a working-looking bar
  * (and beside phone skip buttons that did honour it). The
  * bar's own OK now toggles play/pause (it was an empty
  * clickable). Focus reads bigger: the ring turns WHITE and
  * thickens (3u, r16u), the track thickens (10u) and the
  * thumb grows (r10u) while focused — one glance at TV
  * distance says where focus is.
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvSeekBar(
@@ -5982,7 +5994,7 @@ internal fun TvSeekBar(
         modifier = modifier
             .height(du(28f))
             // Fixed path: Up steps to the essentials top
-            // row's restorer,
+            // row's restorer (1.22.9; Cancel when absent),
             // Down steps to the pill row's restorer.
             .focusProperties {
                 up = upTarget ?: FocusRequester.Cancel
@@ -6009,8 +6021,8 @@ internal fun TvSeekBar(
                 }
             }
             // One focus node only: clickable is focusable;
-            // the extra focusable stacked a second target
-            // on the same bounds.
+            // the extra focusable() stacked a second target
+            // on the same bounds (1.22.2 focus audit).
             .clickable { onTogglePlayPause() }
     ) {
         androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
@@ -6053,14 +6065,14 @@ internal fun TvSeekBar(
                     cornerRadius = corner
                 )
             }
-            // Focus overlay ring then the thumb.: the
+            // Focus overlay ring then the thumb. 1.17.9: the
             // ring is WHITE (not the accent — on a violet
             // accent over dark video it was the "invisible
-            // focus" the user reported) and thicker/larger
+            // focus" the owner reported) and thicker/larger
             // while focused (see the KDoc).
             val thumbX = playedFrac * w
             if (focused) {
-                // (focus visibility): a soft white
+                // 1.17.11 (focus visibility): a soft white
                 // glow disc behind the ring, so the focused
                 // playhead reads as a lit spot at TV
                 // distance, not a hairline circle.
@@ -6090,11 +6102,13 @@ internal fun TvSeekBar(
  * H6u, radius 24u, icon 20u, label 15u/600; focused = solid accent
  * fill with near-black content, rest = white 14%; 120 ms colour
  * change.
- * : the focused pill additionally takes a 2u WHITE
+ *
+ * 1.17.9: the focused pill additionally takes a 2u WHITE
  * border and a 1.06 scale (house focus spec) — fill alone
  * was the "can't see what I'm selecting" complaint inside
  * the player too; border + scale read at TV distance even
  * where the accent sits close to the video's colours.
+ */
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 internal fun TvControlPill(
@@ -6104,7 +6118,7 @@ internal fun TvControlPill(
     seekGate: FocusGate? = null,
     isFirst: Boolean = false,
     isLast: Boolean = false,
-    // Top-row pills: Down returns to the seek bar,
+    // Top-row pills (1.22.9): Down returns to the seek bar,
     // Up stays. No seekGate at all = the locked Unlock
     // pill: every direction stays, focus is claimed.
     downToSeek: Boolean = false,
@@ -6130,7 +6144,7 @@ internal fun TvControlPill(
             .background(if (focused) accent else Color.White.copy(alpha = 0.14f))
             .then(
                 if (focused) {
-                    // (focus visibility): a 3u
+                    // 1.17.11 (focus visibility): a 3u
                     // NEAR-BLACK ring, not white - on the
                     // default white accent the white ring
                     // vanished into the pill's own fill.
@@ -6141,7 +6155,7 @@ internal fun TvControlPill(
                     Modifier
                 }
             )
-            // Fixed paths: bottom
+            // Fixed paths (1.22.4; top row 1.22.9): bottom
             // pills Up to the seek bar, top pills Down to
             // it, the other vertical stays, row ends stay —
             // no geometric jump to nav/pill/other regions.
@@ -6154,7 +6168,7 @@ internal fun TvControlPill(
                     }
                     downToSeek -> {
                         up = FocusRequester.Cancel
-                        // Raw requester (fresh
+                        // Raw requester (1.22.11 fresh
                         // review, as seek-Up/Skip): attachment
                         // is not snapshot state, so a pill
                         // composed before the seek bar kept
@@ -6207,6 +6221,7 @@ internal fun TvControlPill(
  * blocks of 50; rows padding H20/V14u, radius 10u, margin-b 8u;
  * the current episode = accent 22% fill + accent 1.5u border +
  * glyph 20u; text 16u (700 current / 500 else).
+ */
 @Composable
 internal fun TvEpisodesPanel(
     episodeNumbers: List<Int>,
@@ -6221,7 +6236,7 @@ internal fun TvEpisodesPanel(
 ) {
     BackHandler { onDismiss() }
     val accent = AccentStore.currentOnDark.color
-    // AniZip thumb/synopsis per episode; empty
+    // AniZip thumb/synopsis per episode (1.22.10); empty
     // map = poster fallback + plain episode rows.
     var zipEpisodes by remember(mediaId) {
         mutableStateOf<Map<Int, com.xanyme.app.data.AniZipEpisode>>(emptyMap())
@@ -6234,7 +6249,7 @@ internal fun TvEpisodesPanel(
     }
     val ranges = remember(episodeNumbers) { episodeNumbers.chunked(50) }
     val safeRange = rangeIndex.coerceIn(0, (ranges.size - 1).coerceAtLeast(0))
-    // Initial claim fires ONCE per panel open:
+    // Initial claim fires ONCE per panel open (1.22.8):
     // switching range chips must not let a re-composed
     // current/first row steal focus back from the chip.
     var initialClaimDone by remember { mutableStateOf(false) }
@@ -6278,7 +6293,7 @@ internal fun TvEpisodesPanel(
                 .background(Color.Black)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
-                // (Defect 1): the panel's right and
+                // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.
                 .padding(
@@ -6316,7 +6331,7 @@ internal fun TvEpisodesPanel(
                                 )
                                 .then(
                                     if (chipFocused) {
-                                        // (focus visibility).
+                                        // 1.17.11 (focus visibility).
                                         Modifier.border(
                                             du(2.5f), Color.White,
                                             androidx.compose.foundation.shape.RoundedCornerShape(du(12f))
@@ -6426,7 +6441,7 @@ internal fun TvEpisodesPanel(
                             .background(PlayerOverlayColors.SurfaceRaised)
                             .background(
                                 when {
-                                    // (focus visibility): a
+                                    // 1.17.11 (focus visibility): a
                                     // focused row is a solid white
                                     // bar with dark text - the 14%
                                     // wash was invisible in
@@ -6451,12 +6466,12 @@ internal fun TvEpisodesPanel(
                                 }
                             )
                             .onFocusChanged { rowFocused = it.isFocused }
-                            // (Item 8): the panel's
+                            // 1.17.1 (Item 8): the panel's
                             // landing claim retries until
                             // delivered — the single-shot
                             // claim could lose the race and
                             // leave focus on the chrome
-                            // UNDER the panel.: when
+                            // UNDER the panel. 1.22.8: when
                             // the current episode is in NO
                             // block (special numbering), the
                             // first row of the open block is
@@ -6574,7 +6589,7 @@ internal fun TvEpisodesPanel(
 }
 
 /**
- * The TV source panel: the TvEpisodesPanel
+ * The TV source panel (1.17.0, spec §4): the TvEpisodesPanel
  * pattern — right-docked, width 520u, black 66%, padding
  * 30/34u, header 24u/700, rows padding H20/V14u, radius 10u,
  * margin-b 8u. Each row names a source and its note; the ACTIVE
@@ -6584,11 +6599,12 @@ internal fun TvEpisodesPanel(
  * lands on the active option. Unavailable options render
  * dimmed and untappable. Back closes to the bar (the core's
  * BackHandler owns that).
+ */
 @Composable
 internal fun TvSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
-    // Truthful label: active != playing.
+    // Truthful label (1.23.32): active != playing.
     // "Playing" only after first frame; while the
     // spinner runs the active source is "Trying".
     activePlaying: Boolean = false,
@@ -6600,7 +6616,7 @@ internal fun TvSourcesPanel(
     BackHandler { onDismiss() }
     val accent = AccentStore.currentOnDark.color
     val activeIndex = options.indexOfFirst { it.key == activeKey }
-    // Claimant: the active row when it can take
+    // Claimant (1.22.8): the active row when it can take
     // focus, else the first AVAILABLE row — never an
     // unavailable (non-clickable) row.
     val claimantIndex = when {
@@ -6635,7 +6651,7 @@ internal fun TvSourcesPanel(
                 .background(Color.Black)
                 .panelActivityObserver(onActivity)
                 .focusTrap()
-                // (Defect 1): the panel's right and
+                // 1.17.1 (Defect 1): the panel's right and
                 // bottom edges floor at the safe frame —
                 // du(30)/du(34) under-run a 48dp crop.
                 .padding(
@@ -6743,7 +6759,7 @@ internal fun TvSourcesPanel(
                             .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(10f)))
                             .background(
                                 when {
-                                    // (focus visibility):
+                                    // 1.17.11 (focus visibility):
                                     // same full inversion as the
                                     // Episodes panel rows.
                                     rowFocused -> Color.White
@@ -6767,7 +6783,7 @@ internal fun TvSourcesPanel(
                             .onFocusChanged { rowFocused = it.isFocused }
                             .then(
                                 if (claimArmed && i == claimantIndex) {
-                                    // (Item 8): retrying
+                                    // 1.17.1 (Item 8): retrying
                                     // claim, same reason as the
                                     // Episodes panel above —
                                     // armed after the open scroll
@@ -6840,12 +6856,13 @@ internal fun TvSourcesPanel(
 }
 
 /**
- * The phone source panel: the same option list as
+ * The phone source panel (1.17.0): the same option list as
  * [TvSourcesPanel] in a phone-sized right-side panel over a
  * dismiss scrim (the settings panel's shape). The active key
  * is marked "Playing"; a tap switches, the scrim dismisses.
+ */
 /** Phone episode list (1.22.6): the MORE row's door on phone;
- * TV keeps TvEpisodesPanel. Same data, phone-sized panel. */
+ *  TV keeps TvEpisodesPanel. Same data, phone-sized panel. */
 @Composable
 internal fun PhoneEpisodesPanel(
     episodeNumbers: List<Int>,
@@ -6873,7 +6890,7 @@ internal fun PhoneEpisodesPanel(
                 .panelActivityObserver(onActivity)
                 .focusTrap()
                 // Tap consumer, not a dead clickable focus
-                // stop.
+                // stop (1.22.11 fresh review, as settings).
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 22.dp, vertical = 20.dp)
         ) {
@@ -6964,7 +6981,7 @@ internal fun PhoneSourcesPanel(
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
             // The scrim is a tap target, never a focus stop
-            // (fresh review: its siblings already
+            // (1.22.11 fresh review: its siblings already
             // carried this; this one could take D-pad focus
             // full-screen with no visible cue).
             .focusProperties { canFocus = false }
@@ -6979,7 +6996,7 @@ internal fun PhoneSourcesPanel(
                 .panelActivityObserver(onActivity)
                 .focusTrap()
                 // Tap consumer, not a dead clickable focus
-                // stop.
+                // stop (1.22.11 fresh review, as settings).
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 24.dp, vertical = 20.dp)
         ) {
@@ -7066,21 +7083,23 @@ internal fun PhoneSourcesPanel(
 /**
  * The TV song-skip pill: padding H18/V10u, radius 24u,
  * black 70% fill, border — white 38% at rest, accent 3u
- * focused (thicker, plus a small scale, so a
+ * focused (1.17.9: thicker, plus a small scale, so a
  * deliberate landing reads at TV distance); label 15u.
- * (Until a second, MegaSkip pill shared this shape;
+ * (Until 1.17.1 a second, MegaSkip pill shared this shape;
  * it is removed — see the skip layer.)
- * : the pill NO LONGER CLAIMS focus when it appears.
+ *
+ * 1.17.9: the pill NO LONGER CLAIMS focus when it appears.
  * It used to (the caller passed claimFocus = !controlsVisible
  * into tvClaimFocusUntilDelivered): the moment an ending
- * song started, the pill seized focus, and the the
+ * song started, the pill seized focus, and the owner's
  * centre press — meant as PAUSE — fired Skip song instead
- * (his live report during the test). A transient
+ * (his live report during the 1.17.8 test). A transient
  * prompt must never take focus uninvited: the pill now
  * appears quietly, fires only when the viewer deliberately
  * navigates onto it and presses, and the interval-end
  * hand-off (PlayerCore) still returns focus to the seek
  * bar if the pill genuinely holds it when the song ends.
+ */
 @Composable
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 internal fun TvSkipPill(
@@ -7090,7 +7109,7 @@ internal fun TvSkipPill(
     gate: FocusGate? = null,
     seekGate: FocusGate? = null,
     anchorGate: FocusGate? = null,
-    // : seek Up lands here while the
+    // 1.22.11 (row 99): seek Up lands here while the
     // interval is active; Up again continues to the top
     // row, Down/Back escape to the seek bar (Back is the
     // core handler's skipPillFocused leg).
@@ -7123,7 +7142,7 @@ internal fun TvSkipPill(
                 // Down escapes to seek (controls up) or the
                 // anchor (fullscreen window); Up continues
                 // to the top row when the controls are up
-                // , else back to the anchor.
+                // (row 99 chain), else back to the anchor.
                 // No trap either way.
                 val back = if (controlsVisible) seekGate else anchorGate
                 down = back?.requesterOrDefault()
@@ -7160,44 +7179,46 @@ internal fun TvSkipPill(
 }
 
 /**
- * The player's root container — extracted in the
+ * The player's root container — extracted in the 1.2.1
  * player-focus fix so the PRODUCTION scaffold itself is what
  * the focus-delivery test composes. Its modifier chain IS the
  * player's remote contract:
- * - It is always composed and FOCUSABLE (clickable): the focus
- * anchor. When the controls auto-hide after 5 s, the focused
- * seek bar leaves composition and focus dies with it; the
- * anchor is the node the remote's next D-pad focus search
- * finds, and OK on it toggles the controls (touch taps
- * toggle too, as they did pre-).
- * - [anchorParked] parks focus on the anchor through its
- * requester whenever the viewer sits in the controls-hidden,
- * no-overlay state, so the landing does not depend on
- * search order.
- * - The preview key handler ONLY stops the next-episode
- * countdown (via [onAnyKeyDown]). A preview handler is
- * visited exactly when a descendant holds focus — which is
- * the card's state, since its Cancel button holds first
- * focus. It must never carry the wake-the-controls job: in
- * ui (this app's Compose BOM 2024.12.01),
- * FocusOwnerImpl.dispatchKeyEvent builds the preview path
- * from the FOCUSED node's ancestors, and when no node holds
- * focus the ancestor walk starts at the root focus node
- * alone — an intermediate preview handler is unreachable in
- * precisely the state a wake handler exists for. That was
- * the regression ("can't pause or see
- * settings; tapped Back, it exited"): removed this
- * anchor chasing a focus-trap theory the the box
- * use had already disproven — with the clickable root in
- * place he reached the gear and made selections; focus died
- * only after a selection rebuilt the panel.
+ *
+ *  - It is always composed and FOCUSABLE (clickable): the focus
+ *    anchor. When the controls auto-hide after 5 s, the focused
+ *    seek bar leaves composition and focus dies with it; the
+ *    anchor is the node the remote's next D-pad focus search
+ *    finds, and OK on it toggles the controls (touch taps
+ *    toggle too, as they did pre-1.2.0).
+ *  - [anchorParked] parks focus on the anchor through its
+ *    requester whenever the viewer sits in the controls-hidden,
+ *    no-overlay state, so the landing does not depend on
+ *    search order.
+ *  - The preview key handler ONLY stops the next-episode
+ *    countdown (via [onAnyKeyDown]). A preview handler is
+ *    visited exactly when a descendant holds focus — which is
+ *    the card's state, since its Cancel button holds first
+ *    focus. It must never carry the wake-the-controls job: in
+ *    ui 1.7.6 (this app's Compose BOM 2024.12.01),
+ *    FocusOwnerImpl.dispatchKeyEvent builds the preview path
+ *    from the FOCUSED node's ancestors, and when no node holds
+ *    focus the ancestor walk starts at the root focus node
+ *    alone — an intermediate preview handler is unreachable in
+ *    precisely the state a wake handler exists for. That was
+ *    the 1.2.0 regression (owner: "can't pause or see
+ *    settings; tapped Back, it exited"): 1.2.0 removed this
+ *    anchor chasing a focus-trap theory the owner's 1.1.9 box
+ *    use had already disproven — with the clickable root in
+ *    place he reached the gear and made selections; focus died
+ *    only after a selection rebuilt the panel.
+ */
 @Composable
 internal fun PlayerRootBox(
     anchorGate: FocusGate,
     anchorParked: Boolean,
     onToggleControls: () -> Unit,
     onAnyKeyDown: () -> Unit,
-    // Remote media keys: handled in the preview
+    // Remote media keys (1.17.9): handled in the preview
     // handler below, ahead of the parked-anchor swallow, so
     // a media Pause works even while the controls are
     // hidden — before this round no media-key handling
@@ -7205,7 +7226,7 @@ internal fun PlayerRootBox(
     onMediaPlayPause: (() -> Unit)? = null,
     onMediaPlay: (() -> Unit)? = null,
     onMediaPause: (() -> Unit)? = null,
-    // Back + TV direction routing:
+    // Back + TV direction routing (1.22.12, rows 106-107):
     // preview runs BEFORE focused-node dispatch, so Back
     // closes the top layer even if a panel node would have
     // eaten it, and hidden-controls Left/Right seek before
@@ -7225,7 +7246,7 @@ internal fun PlayerRootBox(
     val anchorParkedNow by rememberUpdatedState(anchorParked)
     LaunchedEffect(anchorParked) {
         if (anchorParked) {
-            // Verified: a panel closing
+            // Verified (1.22.11, row 97): a panel closing
             // into the controls-hidden state must park
             // focus here even if its exit refused the
             // first claim.
@@ -7276,7 +7297,7 @@ internal fun PlayerRootBox(
                         return@onPreviewKeyEvent true
                     }
                     onAnyKeyDown()
-                    // Media keys: act on the player
+                    // Media keys (1.17.9): act on the player
                     // itself and consume the press, so it can
                     // never fall through to whatever control
                     // happens to hold focus.
@@ -7315,7 +7336,7 @@ internal fun PlayerRootBox(
 }
 
 /**
- * Player root with content in slices (crash
+ * Player root with content in slices (1.23.17 crash
  * fix). The old single content lambda captured 254
  * variables, so its dex invoke needed 257 argument
  * words — over the 255 one-byte limit — and ART
@@ -7326,6 +7347,7 @@ internal fun PlayerRootBox(
  * fresh-review P1 on the first attempt). Parts
  * compose in order inside the same Box, so layers,
  * focus and hit-testing are unchanged.
+ */
 @Composable
 internal fun PlayerRootBoxParts(
     anchorGate: FocusGate,
@@ -7368,27 +7390,29 @@ internal fun PlayerRootBoxParts(
  * skip pill, next-episode card — later siblings win
  * the hit test, so buttons stay tappable and only
  * empty picture reaches here).
+ *
  * One custom pointer loop owns every touch gesture so
  * they can never consume each other's events:
- * - single tap toggles the controls IMMEDIATELY on
- * release (no double-tap wait — the old
- * detectTapGestures delayed every tap ~300ms);
- * - a second tap inside the double-tap window is a
- * double-tap, not a toggle: the chrome returns to
- * exactly where it was before the first tap (no
- * chrome left flashing), then left 35% seeks back /
- * centre 30% play-pause (locked) / right 35%
- * seeks forward. Further quick taps keep adding
- * (+10s, +20s, …) with a small ripple pill;
- * - press-and-hold boosts to 2x until release, and a
- * cancelled press always restores the chosen speed;
- * - vertical swipe past 24dp: left half brightness,
- * right half volume (both on by default, toggles in
- * player settings), HUD pill showing the level;
- * - horizontal seek-swipe only when its setting is on
- * (off by default): preview HUD while swiping, seek
- * commits on release.
+ *  - single tap toggles the controls IMMEDIATELY on
+ *    release (no double-tap wait — the old
+ *    detectTapGestures delayed every tap ~300ms);
+ *  - a second tap inside the double-tap window is a
+ *    double-tap, not a toggle: the chrome returns to
+ *    exactly where it was before the first tap (no
+ *    chrome left flashing), then left 35% seeks back /
+ *    centre 30% play-pause (owner locked) / right 35%
+ *    seeks forward. Further quick taps keep adding
+ *    (+10s, +20s, …) with a small ripple pill;
+ *  - press-and-hold boosts to 2x until release, and a
+ *    cancelled press always restores the chosen speed;
+ *  - vertical swipe past 24dp: left half brightness,
+ *    right half volume (both on by default, toggles in
+ *    player settings), HUD pill showing the level;
+ *  - horizontal seek-swipe only when its setting is on
+ *    (off by default): preview HUD while swiping, seek
+ *    commits on release.
  * TV never composes this layer; D-pad paths untouched.
+ */
 @Composable
 internal fun PlayerGestureOverlay(
     controlsVisible: Boolean,
@@ -7440,7 +7464,7 @@ internal fun PlayerGestureOverlay(
     // Hold-2x timer lives OUTSIDE the pointer loop:
     // awaitPointerEventScope is a restricted-suspension
     // scope, so withTimeoutOrNull cannot race the next
-    // event inside it (compile error, CI). The
+    // event inside it (compile error, 1.22.68 CI). The
     // loop arms this timer on a still press and disarms
     // it on slop/release; the timer firing boosts, and
     // the loop reads holdFired on the next event/release

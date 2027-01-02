@@ -29,7 +29,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-// ── Download content guards ────────────────────────
+// ── Download content guards (1.23.33) ────────────────────────
 // Pure helpers, unit-tested in DownloadFix12333Test. The rule
 // they serve: a manifest is never a finished download, and a
 // stated separate sound track is never silently dropped.
@@ -45,7 +45,7 @@ internal data class HlsMediaRendition(
 )
 
 /** The chosen EXT-X-STREAM-INF variant and the rendition
- * groups it names (AUDIO= / SUBTITLES=), when it names any. */
+ *  groups it names (AUDIO= / SUBTITLES=), when it names any. */
 internal data class HlsVariant(
     val uri: String,
     val bandwidth: Long,
@@ -55,7 +55,7 @@ internal data class HlsVariant(
 )
 
 /** Attribute list of an HLS tag line, quote-aware: a NAME may
- * itself contain commas and '=' signs. */
+ *  itself contain commas and '=' signs. */
 internal fun parseHlsAttributes(line: String): Map<String, String> {
     val attrs = mutableMapOf<String, String>()
     val body = line.substringAfter(':', "")
@@ -67,8 +67,8 @@ internal fun parseHlsAttributes(line: String): Map<String, String> {
 }
 
 /** Every EXT-X-MEDIA rendition a master playlist states, in
- * playlist order — audio, subtitles, video, captions alike.
- * Nothing stated is hidden from the download decision. */
+ *  playlist order — audio, subtitles, video, captions alike.
+ *  Nothing stated is hidden from the download decision. */
 internal fun parseHlsMediaRenditions(
     masterText: String
 ): List<HlsMediaRendition> =
@@ -87,8 +87,8 @@ internal fun parseHlsMediaRenditions(
     }
 
 /** Remove one attribute from an HLS tag line — used when a
- * rendition group could not land, so the rewritten master
- * does not name a group that is not in it. */
+ *  rendition group could not land, so the rewritten master
+ *  does not name a group that is not in it. */
 internal fun droppedRenditionNote(names: List<String>): String? =
     names.filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }
         ?.let { "Some tracks were not downloaded: " + it.joinToString(", ") }
@@ -109,8 +109,8 @@ internal fun isDashContentType(contentType: String): Boolean {
 }
 
 /** The head of a DASH manifest: an <MPD root, usually behind
- * an XML declaration. A media file's binary head does not
- * carry this text. */
+ *  an XML declaration. A media file's binary head does not
+ *  carry this text. */
 internal fun looksLikeDashManifest(head: String): Boolean {
     val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
     return h.contains("<MPD") &&
@@ -124,8 +124,8 @@ internal fun looksLikeHtml(head: String): Boolean {
 }
 
 /** The subtitle format a file's head actually is, by its own
- * markers — never by the URL's claim alone. Null when the
- * head is empty, a web page, or no known subtitle shape. */
+ *  markers — never by the URL's claim alone. Null when the
+ *  head is empty, a web page, or no known subtitle shape. */
 internal fun detectSubtitleExtension(head: String): String? {
     val h = head.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
     if (h.isBlank() || looksLikeHtml(h)) return null
@@ -139,14 +139,14 @@ internal fun detectSubtitleExtension(head: String): String? {
 }
 
 /** A subtitle sidecar counts only when its content is a real
- * subtitle: an HTML error page or an empty body
- * saved as.vtt used to count as a landed track. */
+ *  subtitle (1.23.33): an HTML error page or an empty body
+ *  saved as .vtt used to count as a landed track. */
 internal fun subtitleContentLooksValid(head: String): Boolean =
     detectSubtitleExtension(head) != null
 
 /** The sidecar extension a subtitle URL states, TTML kept as
- * TTML (it used to be renamed.vtt, which no parser reads
- * as TTML). Null when the URL states no known subtitle type. */
+ *  TTML (it used to be renamed .vtt, which no parser reads
+ *  as TTML). Null when the URL states no known subtitle type. */
 internal fun statedSubtitleExtension(url: String): String? {
     val path = url.substringBefore('?').substringBefore('#')
     val dot = path.lastIndexOf('.')
@@ -158,7 +158,7 @@ internal fun statedSubtitleExtension(url: String): String? {
 }
 
 /**
- * The downloads engine: in-process,
+ * The downloads engine (1.16.0, brief decision D5): in-process,
  * on an application-scope IO scope, ONE transfer at a time — the
  * box has ~2 GB of RAM, and a sequential queue is the honest
  * shape for it. No foreground service, no new permissions: files
@@ -166,6 +166,7 @@ internal fun statedSubtitleExtension(url: String): String? {
  * the item reverts to QUEUED at the next [init] and the queue
  * resumes — the recorded, honest limitation of the in-process
  * road.
+ *
  * Resolution mirrors the PLAYER's own path, at enqueue time,
  * with the live objects in hand: the extension road goes through
  * [ExtensionBridge.videos]; the AniList road through
@@ -175,7 +176,7 @@ internal fun statedSubtitleExtension(url: String): String? {
  * with `out.sortedByDescending { it.resolution ?: 0 }` — and
  * the player then ranks by the viewer's preferred sub-type
  * (hard-sub by default) and starts from index 0. Downloads
- * follow the SAME preference on both roads (fresh
+ * follow the SAME preference on both roads (1.22.9 fresh
  * review: they used to take the raw first video / the
  * resolver's default ranking, so a Soft/Dub preference was
  * honoured in playback and ignored in downloads). The
@@ -184,39 +185,41 @@ internal fun statedSubtitleExtension(url: String): String? {
  * survives a restart without re-asking the source; only when a
  * stored URL refuses at transfer start (HTTP 4xx) is the source
  * asked again, once, by rebuilding it (see [reResolve]).
+ *
  * Transfers stream in 64 KB chunks — a whole file is NEVER held
  * in memory. Every failure lands as FAILED with a plain-words
  * reason on the row and the full detail in Diagnostics.
+ */
 object DownloadEngine {
 
     private const val DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Mobile Safari/537.36"
 
     /** The protected-stream sentence, verbatim from the brief:
-     * an encrypted HLS stream (EXT-X-KEY) cannot be downloaded. */
+     *  an encrypted HLS stream (EXT-X-KEY) cannot be downloaded. */
     private const val PROTECTED_PLAIN =
         "This episode's stream is protected, so it can't be downloaded."
 
     /** 1.23.33: a DASH manifest is not a video file. Saving
-     * the.mpd and calling it DONE was a silent broken
-     * download; the row now fails in plain words (and the
-     * re-resolve road first tries another offered server). */
+     *  the .mpd and calling it DONE was a silent broken
+     *  download; the row now fails in plain words (and the
+     *  re-resolve road first tries another offered server). */
     private const val DASH_PLAIN =
         "This server uses a DASH stream, which can't be downloaded yet — pick another server to download"
 
     /** 1.23.33: sound in a separate file the local player
-     * cannot attach. One sentence everywhere this is said. */
+     *  cannot attach. One sentence everywhere this is said. */
     private const val SEPARATE_AUDIO_PLAIN =
         "This server keeps sound in a separate file, so the download would be silent — pick another server to download"
 
     /** Resolution must answer within this, or the row fails in
-     * plain words instead of spinning forever. */
+     *  plain words instead of spinning forever (1.18.4). */
     private const val RESOLVE_TIMEOUT_MS = 120_000L
 
     /** No byte progress for this long = stalled: the watchdog
-     * stops the transfer and the row fails plainly (or the
-     * next offered video is tried once) instead of an endless
-     * spinner on a dead/slow host. */
+     *  stops the transfer and the row fails plainly (or the
+     *  next offered video is tried once) instead of an endless
+     *  spinner on a dead/slow host (1.18.4). */
     private const val STALL_TIMEOUT_MS = 75_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -233,23 +236,23 @@ object DownloadEngine {
     private val transferJobs = ConcurrentHashMap<String, Job>()
 
     /** Ids the viewer cancelled/deleted: their transfers stop at
-     * the next chunk and their late writes are dropped. */
+     *  the next chunk and their late writes are dropped. */
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
 
     /** (mediaId, episode, sourceId) triples with a resolution in
-     * flight, so a double-tap can't enqueue the same episode
-     * twice while the first tap is still resolving. */
+     *  flight, so a double-tap can't enqueue the same episode
+     *  twice while the first tap is still resolving. */
     private val resolving = ConcurrentHashMap.newKeySet<String>()
 
     /** Row ids whose stream link is still being resolved (1.18.4):
-     * the row exists from the tap (QUEUED, no URL yet) so the
-     * viewer sees it immediately; the queue must not pick it
-     * up until resolution fills the URL in. */
+     *  the row exists from the tap (QUEUED, no URL yet) so the
+     *  viewer sees it immediately; the queue must not pick it
+     *  up until resolution fills the URL in. */
     private val resolvingIds = ConcurrentHashMap.newKeySet<String>()
 
     /** The live HTTP call of each transfer, so cancel and the
-     * stall watchdog can stop a blocking read at once instead
-     * of waiting for the next chunk check. */
+     *  stall watchdog can stop a blocking read at once instead
+     *  of waiting for the next chunk check. */
     private val activeCalls = ConcurrentHashMap<String, Call>()
 
     /** Last byte-progress moment per transfer (stall watchdog). */
@@ -259,15 +262,16 @@ object DownloadEngine {
     private val stalled = ConcurrentHashMap.newKeySet<String>()
 
     /** A kick that arrived while the queue was finishing: the
-     * queue loops once more instead of stranding the new row
-     * QUEUED forever (the lost-wakeup race). Guarded by
-     * [queueLock]. */
+     *  queue loops once more instead of stranding the new row
+     *  QUEUED forever (the lost-wakeup race). Guarded by
+     *  [queueLock]. */
     private var pendingKick = false
 
     /**
      * Idempotent startup: load the manifest, revert any
      * DOWNLOADING item to QUEUED (its process died mid-transfer),
      * and resume the queue. Called from MainActivity.onCreate.
+     */
     fun init(context: Context) {
         appContext = context.applicationContext
         DownloadStore.init(context.applicationContext)
@@ -299,6 +303,7 @@ object DownloadEngine {
      * unnamed, bridge resolution order inside each rank —
      * stable sort), first of the result. [excludeUrl] skips
      * the URL that just refused (re-resolve).
+     */
     private fun pickVideo(
         videos: List<Video>,
         preferredSubType: String,
@@ -306,7 +311,7 @@ object DownloadEngine {
         row: StoredDownload? = null,
         source: AnimeCatalogueSource? = null
     ): Video? =
-        // : a video whose sound is a separate file
+        // 1.23.33: a video whose sound is a separate file
         // cannot be downloaded whole, so a muxed offer always
         // ranks ahead of it — the download then succeeds on
         // the feasible server instead of failing on the first.
@@ -335,6 +340,7 @@ object DownloadEngine {
      * same objects Play would use — persist the chosen stream,
      * and queue the transfer. A duplicate of a QUEUED /
      * DOWNLOADING / DONE row is a no-op.
+     */
     fun enqueue(
         context: Context,
         mediaId: Int, title: String,
@@ -346,7 +352,7 @@ object DownloadEngine {
         val key = tripleKey(mediaId, episodeNumber, sourceId)
         if (isDuplicate(mediaId, episodeNumber, sourceId)) return
         if (!resolving.add(key)) return
-        // : the row exists from the tap. Before, no row
+        // 1.18.4: the row exists from the tap. Before, no row
         // appeared until resolution finished, so a slow or hung
         // source looked like a dead button / endless spinner
         // with nothing on the Downloads screen either.
@@ -425,7 +431,8 @@ object DownloadEngine {
      * (preferred source first, then the rest) and queue its
      * first link. Used by callers that hold an AniList identity
      * rather than a live source session. Row-first like
-     * [enqueue].
+     * [enqueue] (1.18.4).
+     */
     fun enqueueAniList(
         context: Context,
         mediaId: Int, title: String,
@@ -481,7 +488,7 @@ object DownloadEngine {
                 }
                 when (out) {
                     is com.xanyme.app.ui.screens.ResolveOutcome.Success -> {
-                        // : prefer a muxed offer over a
+                        // 1.23.33: prefer a muxed offer over a
                         // separate-sound one (see pickVideo).
                         val link = out.videos.firstOrNull {
                             it.audioUrls.isEmpty()
@@ -534,8 +541,8 @@ object DownloadEngine {
     }
 
     /** Retry: a FAILED (or stuck) row goes back to QUEUED with
-     * its stored stream facts; the 4xx re-resolution at transfer
-     * start covers a stream that has since moved. */
+     *  its stored stream facts; the 4xx re-resolution at transfer
+     *  start covers a stream that has since moved. */
     fun retry(id: String) {
         val row = DownloadStore.stored(id) ?: return
         cancelled.remove(id)
@@ -565,7 +572,7 @@ object DownloadEngine {
     }
 
     /** Settings switch (Round 1): delete an episode's download
-     * once it has been watched. Default OFF. */
+     *  once it has been watched. Default OFF. */
     const val KEY_DELETE_WATCHED = "delete_watched_downloads"
 
     /**
@@ -580,6 +587,7 @@ object DownloadEngine {
      * 92% mark. A manual mark-watched outside the player is
      * safe to call immediately. Returns true when a download
      * was actually removed.
+     */
     fun deleteWatchedIfEnabled(
         context: Context,
         mediaId: Int,
@@ -674,7 +682,7 @@ object DownloadEngine {
         DownloadStore.upsertStored(row)
         publish()
         lastProgressAt[id] = System.currentTimeMillis()
-        // Stall watchdog: a host that stops sending
+        // Stall watchdog (1.18.4): a host that stops sending
         // (or trickles) used to spin forever with no progress
         // and no failure. No byte progress for
         // STALL_TIMEOUT_MS stops the live call; the transfer
@@ -698,7 +706,7 @@ object DownloadEngine {
         try {
             performTransfer(row, allowReResolve = true)
         } catch (e: CancellationException) {
-            // Cancelled by the viewer: cancel already removed
+            // Cancelled by the viewer: cancel() already removed
             // the row and the partial. Nothing to record.
         } catch (e: ProtectedStream) {
             if (!cancelled.contains(id)) {
@@ -731,23 +739,23 @@ object DownloadEngine {
     private class Stall : Exception("stalled")
 
     /** 1.23.33: this stream shape can never land as a whole
-     * local file (DASH manifest, separate sound that could
-     * not be fetched). Carries its plain sentence. It is an
-     * IOException so the re-resolve road still tries another
-     * offered server, but the resume-retry road must not
-     * re-ask the same stream — it would answer the same. */
+     *  local file (DASH manifest, separate sound that could
+     *  not be fetched). Carries its plain sentence. It is an
+     *  IOException so the re-resolve road still tries another
+     *  offered server, but the resume-retry road must not
+     *  re-ask the same stream — it would answer the same. */
     private class NotDownloadable(plain: String) :
         java.io.IOException(plain)
 
     /** Download transfers never ride the shared 10 MB HTTP
-     * cache: segment/file bodies churned it and a
-     * cached playlist could go stale. Same DNS/cookies/UA. */
+     *  cache (1.18.4): segment/file bodies churned it and a
+     *  cached playlist could go stale. Same DNS/cookies/UA. */
     private fun downloadClient(): OkHttpClient =
         NetworkHelper.get().client.newBuilder().cache(null).build()
 
     /** Run one request with its call registered, so cancel /
-     * the stall watchdog can stop the blocking read at once.
-     * A watchdog-cancelled call surfaces as [Stall]. */
+     *  the stall watchdog can stop the blocking read at once.
+     *  A watchdog-cancelled call surfaces as [Stall]. */
     private inline fun <T> executeTracked(
         id: String,
         client: OkHttpClient,
@@ -778,7 +786,7 @@ object DownloadEngine {
         }
         touchProgress(row.item.id)
         try {
-            // : a.mpd is a manifest, never the video.
+            // 1.23.33: a .mpd is a manifest, never the video.
             if (isDashManifestUrl(row.videoUrl)) {
                 throw NotDownloadable(DASH_PLAIN)
             }
@@ -790,13 +798,13 @@ object DownloadEngine {
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
-            // : the first offered video is not the only
+            // 1.18.4: the first offered video is not the only
             // chance. A dead/refusing/protected/stalled first
             // host gets ONE re-resolution that picks a
             // DIFFERENT offered video before the row fails —
             // before, the same first pick was retried or the
             // row simply spun/failed.
-            // Auto-retry with resume first (user evidence:
+            // Auto-retry with resume first (owner evidence:
             // "Software caused connection abort" mid-download
             // left manual Retry/Delete only): a dropped
             // connection retries the SAME stream a few times
@@ -857,7 +865,7 @@ object DownloadEngine {
     }
 
     /**
-     * HLS by CONTENT: the road used to be
+     * HLS by CONTENT (1.17.11, audit D12): the road used to be
      * chosen by a ".m3u8" substring test on the URL, so an
      * extension-less playlist URL went down the direct road
      * and landed as a DONE text file no player can open. A
@@ -867,6 +875,7 @@ object DownloadEngine {
      * Any sniff failure answers false, so the direct road
      * runs and its own error / re-resolve path reports
      * honestly, exactly as before.
+     */
     private fun sniffIsHls(row: StoredDownload): Boolean {
         if (row.videoUrl.contains(".m3u8", ignoreCase = true)) return true
         return try {
@@ -878,7 +887,7 @@ object DownloadEngine {
             executeTracked(row.item.id, client, request) { res ->
                 if (!res.isSuccessful) return false
                 val type = res.body?.contentType()?.toString().orEmpty()
-                // : DASH by content type or by its
+                // 1.23.33: DASH by content type or by its
                 // <MPD head (extension-less manifest URLs
                 // used to land as a DONE manifest file).
                 if (isDashContentType(type)) {
@@ -908,9 +917,9 @@ object DownloadEngine {
     }
 
     /** 1.23.33: the last gate before DONE on the direct road.
-     * An empty file, a DASH manifest, an HLS playlist or a
-     * web page is not a downloaded episode, whatever the
-     * server called it. */
+     *  An empty file, a DASH manifest, an HLS playlist or a
+     *  web page is not a downloaded episode, whatever the
+     *  server called it. */
     private fun validateDirectFile(file: File) {
         if (!file.exists() || file.length() <= 0L) {
             throw java.io.IOException(
@@ -943,7 +952,7 @@ object DownloadEngine {
         val name = directFileName(row.videoUrl)
         val part = File(dir, "$name.part")
         val target = File(dir, name)
-        // Resume: bytes already on disk are
+        // Resume (1.18.4/1.19.0): bytes already on disk are
         // kept and a Range request continues from there; a
         // server that ignores Range (200) restarts cleanly.
         val existing = if (part.exists()) part.length() else 0L
@@ -980,7 +989,7 @@ object DownloadEngine {
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
             val appending = existing > 0 && res.code == 206
             if (!appending) {
-                // Head check before a byte is saved:
+                // Head check before a byte is saved (1.23.33):
                 // manifest / playlist / web page bodies are
                 // refused here, not discovered after DONE.
                 val head = res.peekBody(4096).bytes()
@@ -1030,7 +1039,7 @@ object DownloadEngine {
             if (total > 0 && written < total) {
                 throw java.io.IOException("Download stopped early ($written of $total bytes) — tap Retry to continue")
             }
-            // Final content gate; an invalid partial
+            // Final content gate (1.23.33); an invalid partial
             // is deleted so a retry cannot resume onto it.
             try {
                 validateDirectFile(part)
@@ -1049,7 +1058,7 @@ object DownloadEngine {
     }
 
     /**
-     * HLS download: a media
+     * HLS download (1.23.33 rendition-complete): a media
      * playlist downloads as before (segments + rewritten
      * playlist.m3u8). A MASTER playlist now downloads the
      * chosen variant AND every feasible EXT-X-MEDIA rendition
@@ -1063,6 +1072,7 @@ object DownloadEngine {
      * best-effort and are dropped from the rewritten master
      * when they cannot land, so the local playlist never
      * claims a track that is not there.
+     */
     private fun performHls(row: StoredDownload, dir: File) {
         val playlistUrl = row.videoUrl
         val text = fetchPlaylistText(row.item.id, playlistUrl, row.headers)
@@ -1261,8 +1271,8 @@ object DownloadEngine {
     }
 
     /** One media playlist's segments into [dir], playlist
-     * rewritten to bare local names; returns bytes landed.
-     * Shared by the variant and every rendition. */
+     *  rewritten to bare local names; returns bytes landed.
+     *  Shared by the variant and every rendition (1.23.33). */
     private fun downloadMediaPlaylist(
         row: StoredDownload,
         playlistUrl: String,
@@ -1396,10 +1406,10 @@ object DownloadEngine {
     }
 
     /** The master-playlist variant pick: the variant whose
-     * RESOLUTION height equals the chosen Video's resolution
-     * when one matches; otherwise the highest BANDWIDTH.
-     * The pick carries its AUDIO=/SUBTITLES= group names so
-     * the rendition download knows what it must fetch. */
+     *  RESOLUTION height equals the chosen Video's resolution
+     *  when one matches; otherwise the highest BANDWIDTH.
+     *  The pick carries its AUDIO=/SUBTITLES= group names so
+     *  the rendition download knows what it must fetch. */
     private fun pickVariant(masterText: String, resolution: Int?): HlsVariant? {
         val variants = mutableListOf<HlsVariant>()
         var pending: Map<String, String>? = null
@@ -1433,8 +1443,8 @@ object DownloadEngine {
     }
 
     /** The first bytes of a landed file as text, for the
-     * content gates. Binary heads decode lossily, which is
-     * fine: the gates look for text markers only. */
+     *  content gates. Binary heads decode lossily, which is
+     *  fine: the gates look for text markers only. */
     private fun readHead(file: File, maxBytes: Int = 8192): String {
         if (!file.exists()) return ""
         return file.inputStream().use { input ->
@@ -1445,14 +1455,15 @@ object DownloadEngine {
     }
 
     /**
-     * One subtitle file, validated by content: an
+     * One subtitle file, validated by content (1.23.33): an
      * HTML error page, an empty body, or bytes with no
      * subtitle marker do NOT count as a landed track and
      * leave no file behind. The landed extension follows
-     * the content — TTML stays.ttml (a stated.dfxp stays
-     * .dfxp) instead of being renamed.vtt. Null on any
+     * the content — TTML stays .ttml (a stated .dfxp stays
+     * .dfxp) instead of being renamed .vtt. Null on any
      * failure: subtitles stay best-effort, never a reason
      * to fail the episode itself.
+     */
     private fun downloadSubtitleFile(
         row: StoredDownload,
         url: String,
@@ -1513,15 +1524,15 @@ object DownloadEngine {
     }
 
     /** Subtitle tracks of the chosen video, downloaded beside it.
-     * Best effort by design: a failed subtitle never fails the
-     * download — the paths that landed are what the item keeps. */
+     *  Best effort by design: a failed subtitle never fails the
+     *  download — the paths that landed are what the item keeps. */
     private fun downloadSubtitles(row: StoredDownload, dir: File): List<String> {
         if (row.subtitleTracks.isEmpty()) return emptyList()
         touchProgress(row.item.id)
         val out = mutableListOf<String>()
         // Borrowed files fetch with donor identity
         // (subtitleHeaders), never the stream's
-        // ; old rows fall back to headers.
+        // (1.22.67); old rows fall back to headers.
         val subHeaders = row.subtitleHeaders.ifEmpty { row.headers }
         for ((index, track) in row.subtitleTracks.withIndex()) {
             val (lang, url) = track
@@ -1544,6 +1555,7 @@ object DownloadEngine {
      * stored URL, then its videos, first pick as at enqueue. When
      * no live source matches (or the row came from the AniList
      * road), the player's resolver is the fallback road.
+     */
     private suspend fun reResolve(row: StoredDownload, excludeUrl: String? = null): StoredDownload? {
         val item = row.item
         try {
@@ -1566,7 +1578,7 @@ object DownloadEngine {
                     } ?: PlaybackSettings.DEFAULT_SUB_TYPE,
                     excludeUrl, row, source
                 ) ?: return null
-                // : enqueue refused separate sound,
+                // 1.23.33: enqueue refused separate sound,
                 // but re-resolution used to store it anyway
                 // and finish DONE silent. Same plain refusal
                 // here (pickVideo already ranked muxed first,
@@ -1726,7 +1738,7 @@ object DownloadEngine {
     }
 
     /** A fresh row for a triple replaces its old FAILED row —
-     * the screen never shows the same episode failed twice. */
+     *  the screen never shows the same episode failed twice. */
     private fun clearFailedTriple(item: DownloadItem) {
         for (row in DownloadStore.storedAll()) {
             if (row.item.state == DownloadState.FAILED &&
@@ -1778,7 +1790,7 @@ object DownloadEngine {
         audioPaths: List<String> = emptyList()
     ) {
         if (cancelled.contains(row.item.id)) return
-        // final gate, every road: DONE means a real
+        // 1.23.33 final gate, every road: DONE means a real
         // local file — never a manifest, never empty. An HLS
         // playlist.m3u8/master.m3u8 is the one text file that
         // may finish, and only with its segments beside it
@@ -1883,8 +1895,8 @@ object DownloadEngine {
     }
 
     /** The direct-download filename: the URL's last path segment
-     * made filesystem-safe, with.mp4 when it carries no
-     * extension of its own. */
+     *  made filesystem-safe, with .mp4 when it carries no
+     *  extension of its own. */
     private fun directFileName(url: String): String {
         val path = url.substringBefore('?').substringBefore('#')
         var name = path.substringAfterLast('/').ifBlank { "video" }

@@ -196,12 +196,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+// ============================================================
 // Player entry doors and PlayerCore
 // Owns: PlayerScreen/SessionPlayerScreen/LocalPlayerScreen entry and the PlayerCore playback engine wiring
 // Must never break: previous fast direct playback on phone+TV, resume position, failover notes, remote/touch controls
-// Split out of the original big file in the code-cleaning
+// Split out of the original big file in the 1.22.55 code-cleaning
 // update. Behaviour-preserving move only — same package, same
 // names, no logic change. See CODEMAP.md at the repo root.
+// ============================================================
 
 @Composable
 fun PlayerScreen(
@@ -225,7 +227,7 @@ fun PlayerScreen(
     var episodeDurationMins by remember {
         mutableStateOf<Int?>(null)
     }
-    // Cross-source failover session: the sources this play
+    // Cross-source failover session (1.1.9): the sources this play
     // attempt has already tried, and the one currently playing.
     // The loader marks its winner; the failover loader excludes the
     // tried set, so "next source" always moves forward.
@@ -235,7 +237,7 @@ fun PlayerScreen(
     // failover may switch sources on its own (Auto / no pick) or
     // must offer the switch (a manual pick never switches silently).
     var savedPick by remember { mutableStateOf<String?>(null) }
-    // In-player source switching: the options
+    // In-player source switching (1.17.0, spec §4): the options
     // (Auto + the sources that HAVE this anime) and the active
     // key. The key starts at the route's source, else the saved
     // pick, else "auto" — the same precedence the loader uses.
@@ -286,7 +288,7 @@ fun PlayerScreen(
         intentNow()?.type?.takeIf { it.isNotBlank() }
             ?: lastPlayed?.type?.takeIf { it.isNotBlank() }
             ?: PlaybackSettings.preferredSubType(context)
-    PlayerCore(PlayerCoreArgs(
+    PlayerCore(
         episodeLabel = "Episode $episode",
         title = title,
         sourceName = currentSourceName,
@@ -349,7 +351,7 @@ fun PlayerScreen(
                         activeKey = out.sourceId.toString()
                     }
                 )
-                // Honest failover: the real
+                // Honest failover (1.23.30): the real
                 // per-source reasons ride back instead
                 // of collapsing to null.
                 is ResolveOutcome.Failure -> LoadedLinks(
@@ -381,7 +383,7 @@ fun PlayerScreen(
             null
         },
         onOpenSources = onOpenSources,
-        // In-player source switching: resolve
+        // In-player source switching (1.17.0, spec §4): resolve
         // the SAME episode through the picked source (or Auto
         // when the key is "auto"); a successful switch PERSISTS
         // the pick in the same store Details uses and refreshes
@@ -395,7 +397,7 @@ fun PlayerScreen(
                 // Unlock retry asks for the door's own
                 // side (a Dub door retries Dub); an
                 // ordinary pick rides the viewer's
-                // Settings default.
+                // Settings default (reviewer P1).
                 preferredSubType = unlockPreferredType
                     ?: intentTypeNow(),
                 preferredLanguage = preferredHosterLanguage(context, unlockPreferredType ?: intentTypeNow(), intentNow(), lastPlayedAsIntent(lastPlayed)),
@@ -428,7 +430,7 @@ fun PlayerScreen(
                 is ResolveOutcome.Failure -> SourceSwitchOutcome.Failure(out.reason)
             }
         },
-        // Prefetch: the next episode resolves
+        // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the same AniList resolver, parameterised by
         // EPISODE NUMBER, honouring the same preferred source as
         // this episode's loader (the per-anime picked source).
@@ -492,11 +494,11 @@ fun PlayerScreen(
                 }
             }
         }
-    ))
+    )
 }
 
 /** Session road (plan Step 1): play straight from the source the
- * viewer picked on Details — no re-search. */
+ *  viewer picked on Details — no re-search. */
 @Composable
 fun SessionPlayerScreen(
     token: String,
@@ -533,7 +535,7 @@ fun SessionPlayerScreen(
         return
     }
     val ep = req.episodes[epIndex]
-    // Source-switch carry: [activeReq]
+    // Source-switch carry (1.17.11, audit D11): [activeReq]
     // starts as this session's request; a successful
     // in-player source switch replaces it - and [navToken] -
     // with a request against the NEW source (see the switch
@@ -542,12 +544,12 @@ fun SessionPlayerScreen(
     // moves: its own loader and identity keep [req] / [ep].
     // When the new source's list does not carry this episode
     // number, the neighbours fall back to the session's own
-    // list, exactly the pre- behaviour.
+    // list, exactly the pre-1.17.11 behaviour.
     var activeReq by remember { mutableStateOf(req) }
     var navToken by remember { mutableStateOf(token) }
     val navEpIndex = activeReq.episodes
         .indexOfFirst { it.episode_number.toInt() == episodeNumber }
-    // (TV Next intermittent, back after exit/replay):
+    // 1.22.13 (TV Next intermittent, back after exit/replay):
     // after an in-player source switch, [activeReq] is the NEW
     // source's list — when that list carries this episode but
     // NOT the next one (shorter list), Next used to vanish for
@@ -583,7 +585,7 @@ fun SessionPlayerScreen(
     val prevToken = if (prevInActive != null) navToken else token
     val prevEp = prevEpObj?.episode_number?.toInt()
     val navSource = if (nextInActive != null) activeReq.source else req.source
-    // AniSkip identity: the request's own mediaId wins;
+    // AniSkip identity (1.5.0): the request's own mediaId wins;
     // when it carries none (a direct Play from SourceBrowse), the
     // manual pairing for this source+show is the next identity —
     // the pairing layer is consulted before any title matching
@@ -595,7 +597,7 @@ fun SessionPlayerScreen(
             db.sourceShow().refByShow(req.source.id, req.anime.url)?.mediaId
         }.getOrNull()?.takeIf { it > 0 }
     }
-    // In-player source switching: only when
+    // In-player source switching (1.17.0, spec §4): only when
     // this session carries an AniList identity (the request's
     // own mediaId, else the manual pairing's) — the switch
     // resolves through the AniList road for the same episode
@@ -604,7 +606,7 @@ fun SessionPlayerScreen(
     // through, so no switchLoader is passed and no Source pill
     // renders. (The old session seam - Next/Prev kept riding
     // the ORIGINAL source after a switch - is closed as of
-    // : the switch loader re-points the navigation
+    // 1.17.11: the switch loader re-points the navigation
     // token at the new source; see [activeReq] above.)
     val sessionMediaId = req.mediaId ?: pairingMediaId
     // Patch B: chosen server/type for this show leads
@@ -677,18 +679,18 @@ fun SessionPlayerScreen(
     suspend fun resolveByTitle(
         source: eu.kanade.tachiyomi.animesource.AnimeCatalogueSource,
         // Session-road total deadline + auto type
-        // gate: the candidate loop
+        // gate (1.22.46 P1-C): the candidate loop
         // used to stack search+episodes+videos per
         // source with no total cap and no Sub/Dub
         // gate. Manual exclusive pick bypasses the
         // gate, never the deadline.
         deadlineAtMs: Long = Long.MAX_VALUE,
         autoTypeGate: Boolean = false,
-        // Alternative failover probe: short
+        // Alternative failover probe (1.22.54): short
         // shares, background lane/strikes.
         probe: Boolean = false,
         // Unlock retry: the door's own side, carried
-        // through the switch loader.
+        // through the switch loader (reviewer P1).
         preferredTypeOverride: String? = null,
         exclusivePick: Boolean = false
     ): SessionResolve? {
@@ -696,7 +698,7 @@ fun SessionPlayerScreen(
             (deadlineAtMs - System.currentTimeMillis())
                 .coerceIn(0L, capMs)
         // Catalog-leg failures carry their plain reason
-        // : collapsing them to null lost
+        // (reviewer P1): collapsing them to null lost
         // the 429 stop wording and left a generic line
         // beside the Unlock door.
         fun fail(reason: String) = SessionResolve(
@@ -865,6 +867,7 @@ fun SessionPlayerScreen(
         exclude: Set<Long>,
         // Unlock retry: the door's own side (a Dub door
         // retries Dub), never the Settings Sub default
+        // (reviewer P1).
         preferredTypeOverride: String? = null
     ): SessionResolve? {
         val mid = sessionMediaId
@@ -940,7 +943,7 @@ fun SessionPlayerScreen(
                 }
         )
         // One total deadline across the candidate
-        // loop, same manual total as the
+        // loop (1.22.46), same manual total as the
         // AniList road; auto candidates are type-
         // gated, a manual exclusive pick is not.
         val deadlineAtMs = System.currentTimeMillis() +
@@ -952,7 +955,7 @@ fun SessionPlayerScreen(
         // Source-only road is the viewer's loading
         // Play too: the matcher fan-out defers for
         // it exactly as on the AniList road
-        // (it competed here).
+        // (reviewer P1 — it competed here).
         com.xanyme.app.data.ExtensionBridge
             .beginManualResolve()
         try {
@@ -976,7 +979,7 @@ fun SessionPlayerScreen(
                 .ExtensionBridge
                 .manualBreakerWaitSeconds(candidate)
             if (breakerWait > 0) {
-                // Never a silent null:
+                // Never a silent null (reviewer P1):
                 // an exclusive pick on a breaker, or
                 // every candidate on one, says the
                 // plain wait instead of a generic fail.
@@ -1091,7 +1094,7 @@ fun SessionPlayerScreen(
                 }
             )
         } else {
-            // Honest failover: name why
+            // Honest failover (1.23.30): name why
             // the other sources could not play.
             LoadedLinks(
                 emptyList(),
@@ -1102,7 +1105,7 @@ fun SessionPlayerScreen(
             )
         }
     }
-    PlayerCore(PlayerCoreArgs(
+    PlayerCore(
         episodeLabel = "Episode $episodeNumber",
         title = req.title,
         sourceName = req.source.name,
@@ -1130,15 +1133,15 @@ fun SessionPlayerScreen(
                     "That source took too long to answer")
             } catch (t: Throwable) {
                 if (t is CancellationException) throw t
-                // Plain words on screen; the full cause
+                // Plain words on screen (1.1.9); the full cause
                 // chain rides in the detail, which PlayerCore saves
-                // to Diagnostics. (showed the chain itself —
-                // the the ruling since is that raw error text
+                // to Diagnostics. (1.1.7 showed the chain itself —
+                // the owner's ruling since is that raw error text
                 // belongs in Diagnostics, not on the TV.)
                 throw StageException(stage, t.plainUserReason(), t.fullReason())
             }
             if (videos.isEmpty()) throw StageException(stage, "No playable videos came back")
-            // Dropped hosters: named in
+            // Dropped hosters (1.22.9, row 84): named in
             // Diagnostics here, in the Quality panel by the core.
             val dropped = ExtensionBridge.takeDropped(req.source, ep)
             val links = videos.toLinks(
@@ -1202,11 +1205,11 @@ fun SessionPlayerScreen(
         activeSourceKey = sessionActiveKey,
         switchLoader = sessionSwitchLoader,
         nextSourceLoader = sessionNextSourceLoader,
-        // Prefetch: the next episode resolves
+        // Prefetch (1.15.0, C-B8): the next episode resolves
         // through the extension bridge, parameterised by the
         // EPISODE OBJECT, on the navigation source (the
         // session's own, or the switched-to source after a
-        // carry).
+        // 1.17.11 carry).
         nextLoader = nextEpObj?.let { nObj ->
             {
                 try {
@@ -1272,17 +1275,17 @@ fun SessionPlayerScreen(
         // AniList id for tracking/skip times.
         intentIdentityOverride = req.mediaId?.let { "anilist:$it" }
             ?: "source:${req.source.id}:${req.anime.url}",
-        // Door identity: this session's
+        // Door identity (reviewer P1): this session's
         // own episode URL, so a source-only door is
         // adopted only for THIS episode of THIS show.
         identityEpisodeUrl = ep.url,
         episodeDurationMins = sessionEpisodeDurationMins,
         lastPlayedIdentity = sessionLastPlayed
-    ))
+    )
 }
 
 /**
- * Local road: play episodes already on this
+ * Local road (1.16.0, Downloads): play episodes already on this
  * device. The route ("playerlocal/{token}") carries no episode
  * argument — the request's startIndex says where playback opens —
  * so episode switching is INTERNAL: [currentIdx] moves and the
@@ -1291,14 +1294,16 @@ fun SessionPlayerScreen(
  * accepted for signature parity with the session road's wiring
  * and is deliberately NOT what drives switching (a navigation
  * round-trip to this same route could not name the episode).
+ *
  * The loader never resolves anything: it hands the core one
  * [VideoLink] whose URL is the downloaded file itself (a saved
- * playlist.m3u8 keeps its.m3u8 name, so the core's Stage-2
+ * playlist.m3u8 keeps its .m3u8 name, so the core's Stage-2
  * typing routes it through the same HLS machinery a streamed
  * playlist uses) with the episode's subtitle files attached as
  * subtitle configurations by buildVideoMediaItem. No prefetch
  * keys, no next loader, no failover loader — PlayerCore's local
  * mode (see its localMode parameter) does the rest.
+ */
 @Composable
 fun LocalPlayerScreen(
     token: String,
@@ -1349,7 +1354,7 @@ fun LocalPlayerScreen(
     val nextEp = req.episodes.getOrNull(currentIdx + 1)
     val prevEp = req.episodes.getOrNull(currentIdx - 1)
     key(currentIdx) {
-        PlayerCore(PlayerCoreArgs(
+        PlayerCore(
             episodeLabel = "Episode ${ep.number}",
             title = req.title,
             sourceName = "Downloads",
@@ -1402,15 +1407,16 @@ fun LocalPlayerScreen(
                 if (idx >= 0) currentIdx = idx
             },
             localMode = true
-        ))
+        )
     }
 }
 
 /**
- * Direct Copy report on the error surface:
+ * Direct Copy report on the error surface (1.23.25):
  * one tap copies the scrubbed Diagnostics report
  * built from THIS error — no hunting through
  * Diagnostics first. Label flips to Copied.
+ */
 @Composable
 internal fun CopyReportButton(
     isTv: Boolean,
@@ -1474,12 +1480,12 @@ internal fun PlayerErrorView(
     unlockDoorLabel: String? = null,
     onUnlockDoor: (() -> Unit)? = null,
     // Door to the Quality/Server tab, where every
-    // server lives (no server names
+    // server lives (owner, 1.23.20: no server names
     // or per-server buttons on the loading/error
     // screen — plain couldn't-play + Retry here, the
     // servers themselves only inside the tab).
     onOpenServers: (() -> Unit)? = null,
-    // In-player Change source door.
+    // In-player Change source door (1.23.29).
     onChangeSource: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -1490,8 +1496,8 @@ internal fun PlayerErrorView(
     val sourceRelated = reason.contains("source", ignoreCase = true) ||
         stage.contains("source", ignoreCase = true)
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-        // TV safe margins: the column is a centred 78% of
-        // the screen on TV — the photo showed error lines
+        // TV safe margins (1.1.9): the column is a centred 78% of
+        // the screen on TV — the 1.1.8 photo showed error lines
         // running off the TV's right edge, because a full-width
         // column with 32dp padding still lands text inside the
         // panel's overscan crop. Inside 78% + 48dp, every word is
@@ -1512,7 +1518,7 @@ internal fun PlayerErrorView(
                 fontSize = 18.sp,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
             )
-            // Plain words only: the
+            // Plain words only (owner, 1.23.20): the
             // stage/reason can name servers and sources
             // ("No server answered — OkCDN: …") and none
             // of that belongs on this screen. The full
@@ -1574,14 +1580,14 @@ internal fun PlayerErrorView(
                         onClick = onRetry,
                         // Retry takes first focus when the accent
                         // Sources door isn't the one claiming it
-                        // (sweep — this row previously gave a
+                        // (1.2.0 sweep — this row previously gave a
                         // remote user no landing spot at all).
                         modifier = Modifier
                             .then(
                                 if (unlockDoorLabel == null &&
                                     (onOpenSources == null || !sourceRelated)
                                 ) {
-                                    // (Defect 5): claim
+                                    // 1.17.1 (Defect 5): claim
                                     // until DELIVERED — a single
                                     // shot left this screen's
                                     // buttons dead on the box.
@@ -1649,9 +1655,9 @@ internal fun PlayerErrorView(
 }
 
 /** Unwraps a [Context] to its host [Activity], or null when the
- * context chain has none (the phone player's full
- * screen button needs the activity for orientation + system
- * bars; no other screen in the app asks for it yet). */
+ *  context chain has none (1.12.0: the phone player's full
+ *  screen button needs the activity for orientation + system
+ *  bars; no other screen in the app asks for it yet). */
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -1664,6 +1670,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  * still brings the bars back briefly and the system puts
  * them away again; showing is the plain restore the
  * non-fullscreen player and the dispose path rely on.
+ */
 private fun applyPlayerSystemBars(
     activity: Activity,
     view: android.view.View,
@@ -1682,7 +1689,7 @@ private fun applyPlayerSystemBars(
 }
 
 /**
- * ONE volume, 0-200%, as a fraction 0f..2f
+ * ONE volume, 0-200% (1.23.22), as a fraction 0f..2f
  * (1f = 100%, the default). At or below 100% the leg is
  * the player's own volume; above 100% the player stays
  * at full and a LoudnessEnhancer adds gain linearly to
@@ -1692,6 +1699,7 @@ private fun applyPlayerSystemBars(
  * swipe read and write the same one volume; the stored
  * prefs keep their old keys and shapes. Pure helpers so
  * the mapping is unit-testable.
+ */
 internal fun unifiedVolumeGainMb(unifiedFraction: Float): Int {
     if (!unifiedFraction.isFinite()) return 0
     val above = (unifiedFraction.coerceIn(0f, 2f) - 1f)
@@ -1712,6 +1720,7 @@ internal fun unifiedVolumePlayerFraction(
  * The two stored legs read back as one unified fraction
  * (for the swipe's starting point): boost present means
  * the player leg is full and the percent rides the gain.
+ */
 internal fun unifiedVolumeFraction(
     volumeLevel: Float,
     boostMb: Int
@@ -1724,14 +1733,14 @@ internal fun unifiedVolumeFraction(
 }
 
 /** Bandwidth-only master row (height never stated,
- * pin identity negative kbps): the supported video
- * track whose stated bitrate EXACTLY equals the
- * row's, for pinning on the MASTER stream — never a
- * bare variant URL and never the nearest bitrate,
- * which played a different track than tapped
- * (review blocker). Null when no exact supported
- * track has landed yet; the caller waits unclaimed
- * instead of substituting. */
+ *  pin identity negative kbps): the supported video
+ *  track whose stated bitrate EXACTLY equals the
+ *  row's, for pinning on the MASTER stream — never a
+ *  bare variant URL and never the nearest bitrate,
+ *  which played a different track than tapped
+ *  (review blocker). Null when no exact supported
+ *  track has landed yet; the caller waits unclaimed
+ *  instead of substituting. */
 internal fun exactVideoTrackByBitrate(
     tracks: Tracks?,
     bitrate: Int
@@ -1759,162 +1768,206 @@ internal fun seekFractionForX(xPx: Float, widthPx: Float): Float =
     }
 
 /**
- * Player entry arguments.
- * PlayerCore used to take these 31 parameters
- * directly; with hundreds of captured locals its
- * dex method needed 466+ registers and ART
- * rejected it with VerifyError on play. The
- * arguments now ride in one holder, the state and
- * local functions live in [PlayerController], the
- * unlock effects in [PlayerUnlockEffect] and the
- * UI in [PlayerContent] — no method captures the
- * union any more.
-internal data class PlayerCoreArgs(
-    val episodeLabel: String,
-    val title: String,
-    val loader: suspend () -> LoadedLinks,
-    val mediaId: Int?,
-    val episodeNumber: Int,
-    val coverUrl: String?,
-    val totalEpisodes: Int?,
-    val db: AppDatabase,
-    val onBack: () -> Unit,
-    val onNext: (() -> Unit)?,
-    val onPrev: (() -> Unit)?,
-    val onOpenSources: () -> Unit = {},
-    val sourceName: String? = null,
-    val nextSourceLoader: (suspend () -> LoadedLinks?)? = null,
-    val autoFailover: Boolean = false,
-    val onOpenDiagnostics: () -> Unit = {},
-    val nextLoader: (suspend () -> LoadedLinks)? = null,
-    val currentPrefetchKey: String? = null,
-    val nextPrefetchKey: String? = null,
-    val episodeNumbers: List<Int> = emptyList(),
-    val onSelectEpisode: ((Int) -> Unit)? = null,
-    val localMode: Boolean = false,
-    val verifiedTotalEpisodes: Int? = null,
-    val sourceOptions: List<PlayerSourceOption> = emptyList(),
-    val activeSourceKey: String? = null,
-    val switchLoader: (suspend (String, String?) -> SourceSwitchOutcome)? = null,
-    val identityEpisodeUrl: String = "",
-    val intentIdentityOverride: String? = null,
-    val episodeDurationMins: Int? = null,
-    val lastPlayedIdentity: LastPlayedIdentity? = null,
-    val onSourcesPanelOpen: (suspend () -> Unit)? = null
-)
+ * The one shared player core. [loader] resolves the playable videos
+ * (best-first) or throws a [StageException]. Handles resume,
+ * progress/history/library persistence, watched-state, next/prev,
+ * quality + speed selection, and honest staged errors with a Retry
+ * that really re-runs the loader.
+ */
+// UnstableApi: onAudioSessionIdChanged (volume-boost
+// re-attach) is Media3-unstable; the rest of the core
+// already rides the same player's unstable surface.
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class, UnstableApi::class)
+@Composable
+internal fun PlayerCore(
+    episodeLabel: String,
+    title: String,
+    loader: suspend () -> LoadedLinks,
+    mediaId: Int?,
+    episodeNumber: Int,
+    coverUrl: String?,
+    totalEpisodes: Int?,
+    db: AppDatabase,
+    onBack: () -> Unit,
+    onNext: (() -> Unit)?,
+    onPrev: (() -> Unit)?,
+    onOpenSources: () -> Unit = {},
+    // The source currently feeding playback (notes + diagnostics).
+    sourceName: String? = null,
+    // Cross-source failover (1.1.9): resolves the SAME episode from
+    // the next untried source, or null when none is left.
+    // 1.17.1 (Defect 5): the switch is AUTOMATIC whenever a next
+    // source exists — announced by the on-screen note, never
+    // silent — for Auto and picked plays alike; [autoFailover]
+    // is kept for signature compatibility and no longer gates
+    // the switch (the owner's standing rule: Auto fails over on
+    // its own and says so; his source-page play proved the gate
+    // left manual launches dead).
+    nextSourceLoader: (suspend () -> LoadedLinks?)? = null,
+    autoFailover: Boolean = false,
+    onOpenDiagnostics: () -> Unit = {},
 
-/**
- * Player state + behaviour holder.
- * Every former PlayerCore local is a field here
- * (snapshot state delegates keep recomposition
- * semantics) and every former local function is a
- * method, so lambdas and effects capture this one
- * object instead of hundreds of variables.
- * [args] and [context] are refreshed by PlayerCore
- * on every recomposition, so callbacks always see
- * the latest caller values.
-internal class PlayerController(
-    var args: PlayerCoreArgs,
-    var context: Context,
-    val scope: kotlinx.coroutines.CoroutineScope
+
+    // Next-episode prefetch (1.15.0, C-B8): [nextLoader] resolves
+    // the NEXT episode's links (parameterised by episode at the
+    // call sites); the result is held in NextLinkHolder under
+    // [nextPrefetchKey]. This episode first checks the holder
+    // under [currentPrefetchKey] before calling [loader].
+    nextLoader: (suspend () -> LoadedLinks)? = null,
+    currentPrefetchKey: String? = null,
+    nextPrefetchKey: String? = null,
+    // Episodes panel (spec §3.7): the episode numbers this show
+    // offers here, and the door to an arbitrary one.
+    episodeNumbers: List<Int> = emptyList(),
+    onSelectEpisode: ((Int) -> Unit)? = null,
+    // Local mode (1.16.0, Downloads): the loader hands over a file
+    // on this device instead of resolved links. Stage 2 reads it
+    // through a plain local data source (no OkHttp, no playback
+    // cache), the prefetch holder is never consulted, and a
+    // playback failure goes straight to the plain error view —
+    // no HLS/untyped retries, no decoder retry, no link walk, no
+    // source failover: there is nothing to fail over TO. Resume,
+    // progress and watched marking are untouched: they key off
+    // mediaId + episodeNumber exactly as on the streamed roads.
+    localMode: Boolean = false,
+    // Verified AniList total (1.22.21): ONLY the AniList
+    // road passes it, and only with no next episode
+    // airing. Source/download episode counts are aired
+    // counts — auto-completing on them pushed COMPLETED
+    // at ep 21 of 24 and the tracker inflated progress
+    // to the full total, ticking every episode.
+    verifiedTotalEpisodes: Int? = null,
+    // In-player source switching (1.17.0, spec §4): the options
+    // the Source pill offers, the key currently playing, and the
+    // loader that resolves the SAME episode from a picked key.
+    // All three default to "no switcher" — LocalPlayerScreen
+    // passes nothing and gets no Source pill.
+    sourceOptions: List<PlayerSourceOption> = emptyList(),
+    activeSourceKey: String? = null,
+    // Second argument: the Unlock door's own side on
+    // the post-unlock retry (null on an ordinary pick,
+    // which rides the Settings default).
+    switchLoader: (suspend (String, String?) -> SourceSwitchOutcome)? = null,
+    // This player's own episode URL when the road
+    // knows it upfront (session road): Unlock-door
+    // identity for source-only plays (reviewer P1).
+    identityEpisodeUrl: String = "",
+    // Stable per-show identity for the manual Quality intent:
+    // "anilist:<id>", or "source:<source id>:<show url>" for
+    // source-only plays with no AniList identity. Null falls
+    // back to mediaId/title inside the core.
+    intentIdentityOverride: String? = null,
+    // AniList per-episode duration in minutes, when the
+    // road knows it: ONLY a handoff metadata fallback
+    // (VLC/external duration extra) — never threshold math.
+    episodeDurationMins: Int? = null,
+    // Patch A: what actually played last for this show.
+    // Ranking/subtitle fallback ONLY when no manual intent
+    // exists; never written back as an intent. The core
+    // records a fresh identity on first frame.
+    lastPlayedIdentity: LastPlayedIdentity? = null,
+    // Source-switcher refine hook (1.23.29): runs
+    // ONLY while the switcher panel is open, serial,
+    // cancelled on close/pick by effect disposal.
+    onSourcesPanelOpen: (suspend () -> Unit)? = null
 ) {
-    val prefs = 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    @Suppress("DEPRECATION")
+    val prefs = remember {
         android.preference.PreferenceManager.getDefaultSharedPreferences(context)
-
-    var videos by  mutableStateOf<List<VideoLink>>(emptyList())
-
-    var currentIndex by  mutableStateOf(0)
-
+    }
+    var videos by remember { mutableStateOf<List<VideoLink>>(emptyList()) }
+    var currentIndex by remember { mutableStateOf(0) }
+    // Local-proxy session end: leaving this core (Back, next
+    // episode, episode pick) releases the CURRENT link set's
+    // proxy claim, stopping its server. A prefetched next
+    // episode holds its own claim/port, so advancing never
+    // stops the links about to play; direct-URL sets name no
+    // lease and release nothing.
+    val videosNow by rememberUpdatedState(videos)
+    DisposableEffect(Unit) {
+        onDispose {
+            LocalProxyServers.releaseForLinks(videosNow)
+            // Row 191: leaving the player ends any external
+            // handoff proxy — it must not outlive the screen
+            // that handed its token out.
+            ExternalPlayer.stopStreamProxy(context)
+        }
+    }
     // Links already played from the CURRENT link set
-    // : the failover ladder walks the
+    // (1.22.9 fresh review): the failover ladder walks the
     // untried ones — forward first, then wrapping to the
     // earlier ones a manual mid-list pick skipped — and
     // only then the next source. Reset whenever the link
     // set is replaced (Stage 2 / source failover / switch);
-    // prepare marks the link it actually plays.
-    var triedLinkIndices by 
+    // prepare() marks the link it actually plays.
+    var triedLinkIndices by remember {
         mutableStateOf<Set<Int>>(emptySet())
-
-    var loading by  mutableStateOf(true)
-
-    var loadError by  mutableStateOf<StageException?>(null)
-
-    var streamError by  mutableStateOf<String?>(null)
-
-    // Stall watchdog state: the last position the
+    }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<StageException?>(null) }
+    var streamError by remember { mutableStateOf<String?>(null) }
+    // Stall watchdog state (1.17.3): the last position the
     // ticker saw, when progress last ADVANCED
     // (elapsedRealtime), and whether the watchdog already
     // fired for the current stall — it fires once per stall
     // and re-arms when progress resumes or a fresh link is
     // prepared.
-    var stallLastPositionMs by  mutableLongStateOf(-1L)
-
-    var stallLastAdvanceAtMs by  mutableLongStateOf(0L)
-
-    var stallFired by  mutableStateOf(false)
-
+    var stallLastPositionMs by remember { mutableLongStateOf(-1L) }
+    var stallLastAdvanceAtMs by remember { mutableLongStateOf(0L) }
+    var stallFired by remember { mutableStateOf(false) }
     // Black-stream first-frame watchdog (Patch B):
     // prepare stamp + accumulated owed-picture wait +
-    // rendered flag, reset by every prepare. Audio
+    // rendered flag, reset by every prepare(). Audio
     // advancing never clears it — only a rendered
     // first frame does. Buffering ms accumulate beside
     // it for the Diagnostics prepare->first-frame
     // record (evidence, no invented caps).
-    var firstFramePrepareAtMs by 
+    var firstFramePrepareAtMs by remember {
         mutableLongStateOf(0L)
-
-    var firstFrameWaitedMs by 
+    }
+    var firstFrameWaitedMs by remember {
         mutableLongStateOf(0L)
-
-    var firstFrameRendered by 
+    }
+    var firstFrameRendered by remember {
         mutableStateOf(false)
-
-    var firstFrameFired by  mutableStateOf(false)
-
+    }
+    var firstFrameFired by remember { mutableStateOf(false) }
     // Accumulated PLAYING ms since the first frame
     // (review fix): the details-fill time fallback's
     // clock. The position ticker adds its 500 ms
     // while the player is actually playing after a
     // rendered first frame; paused/buffering time
     // never counts. Reset by every fresh prepare.
-    var detailsPlayingMs by 
+    var detailsPlayingMs by remember {
         mutableLongStateOf(0L)
-
-    var watchdogState by  mutableStateOf(PlaybackWatchdogState())
-
-    var autoPendingFallbacks by  mutableStateOf(0)
-
+    }
+    var watchdogState by remember { mutableStateOf(PlaybackWatchdogState()) }
+    var autoPendingFallbacks by remember { mutableStateOf(0) }
     // Same-link sniff-retry budget is PER LINK
-    // : keyed by resolve generation +
+    // (1.23.33): keyed by resolve generation +
     // index + URL, so two retries spent on one
     // link never leave every later link in the
     // session with a dead budget. A new link (or
     // a fresh resolve) re-arms its own two.
-    var sameLinkRetryCount by  mutableStateOf(0)
-
-    var sameLinkRetryKey by 
+    var sameLinkRetryCount by remember { mutableStateOf(0) }
+    var sameLinkRetryKey by remember {
         mutableStateOf("")
-
-    var donorPickBusySlot by  mutableStateOf<String?>(null)
-
-    var donorNoFilesSlot by  mutableStateOf<Pair<String, String>?>(null)
-
-    var donorNoFilesMessage by  mutableStateOf<String?>(null)
-
-    var manifestTick by  mutableStateOf(0)
-
-    var bufferingAccumMs by 
+    }
+    var donorPickBusySlot by remember { mutableStateOf<String?>(null) }
+    var donorNoFilesSlot by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var donorNoFilesMessage by remember { mutableStateOf<String?>(null) }
+    var manifestTick by remember { mutableStateOf(0) }
+    var bufferingAccumMs by remember {
         mutableLongStateOf(0L)
-
-    var bufferingSinceMs by 
+    }
+    var bufferingSinceMs by remember {
         mutableLongStateOf(0L)
-
-    var retryTick by  mutableStateOf(0)
-
-    var isPlaying by  mutableStateOf(false)
-
-    var buffering by  mutableStateOf(false)
-
+    }
+    var retryTick by remember { mutableStateOf(0) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var buffering by remember { mutableStateOf(false) }
     // Play intent (exoPlayer.playWhenReady) as state:
     // buffering alone does not say the viewer wants
     // playback — pausing mid-buffer leaves STATE_
@@ -1922,28 +1975,22 @@ internal class PlayerController(
     // hold the screen awake must tell the two apart.
     // Mirrored by onPlayWhenReadyChanged below; a
     // fresh player starts with no intent.
-    var playIntent by  mutableStateOf(false)
-
-    var positionMs by  mutableLongStateOf(0L)
-
-    var durationMs by  mutableLongStateOf(0L)
-
+    var playIntent by remember { mutableStateOf(false) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by remember { mutableLongStateOf(0L) }
     // Exact duration from saved progress (a previous watch
     // of this episode), when the live player has not
     // reported one yet — external handoff fallback.
-    var savedDurationMs by  mutableLongStateOf(0L)
-
-    var controlsVisible by  mutableStateOf(true)
-
+    var savedDurationMs by remember { mutableLongStateOf(0L) }
+    var controlsVisible by remember { mutableStateOf(true) }
     // Patch C seek scrub (phone): while scrubbing the
     // slider shows the finger's fraction + time bubble
     // and the seek commits only on release; auto-hide
     // never fires mid-scrub (effect below).
-    var seekScrubbing by  mutableStateOf(false)
-
-    var seekScrubFraction by 
+    var seekScrubbing by remember { mutableStateOf(false) }
+    var seekScrubFraction by remember {
         mutableStateOf<Float?>(null)
-
+    }
     // Patch C double-tap landing on the chrome itself:
     // the first tap shows the controls immediately, so
     // a fast second tap at the centre can land on the
@@ -1952,11 +1999,10 @@ internal class PlayerController(
     // double-tap window after a tap that SHOWED the
     // chrome, they act (pause/seek) and put the chrome
     // back away — no chrome left flashing.
-    var lastTapToggleMs by  mutableLongStateOf(0L)
-
-    var preTapControlsVisible by 
+    var lastTapToggleMs by remember { mutableLongStateOf(0L) }
+    var preTapControlsVisible by remember {
         mutableStateOf(true)
-
+    }
     fun consumeDoubleTapChromeRestore() {
         if (!preTapControlsVisible &&
             System.currentTimeMillis() - lastTapToggleMs <=
@@ -1966,7 +2012,7 @@ internal class PlayerController(
             lastTapToggleMs = System.currentTimeMillis()
         }
     }
-    // Show-tap disarm: the tap that SHOWS the
+    // Show-tap disarm (1.23.22): the tap that SHOWS the
     // chrome must not arm double-tap seek — a fast second
     // tap aimed at the seek bar used to land as +10s
     // instead. While this stamp is set, the gesture
@@ -1975,24 +2021,25 @@ internal class PlayerController(
     // window. A genuine double-tap's chrome restore does
     // NOT set it (see onSetControls), so accumulating
     // +10/+20s taps keep working.
-    var doubleTapRearmAtMs by  mutableLongStateOf(0L)
-
-    var inPip: Boolean = false
-    // : any remote key is interaction — it restarts
+    var doubleTapRearmAtMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(doubleTapRearmAtMs) {
+        if (doubleTapRearmAtMs > 0L) {
+            delay(PLAYER_DOUBLE_TAP_WINDOW_MS + 50L)
+            doubleTapRearmAtMs = 0L
+        }
+    }
+    val inPip by PipState.inPip.collectAsState()
+    // 1.22.2: any remote key is interaction — it restarts
     // the 5 s auto-hide clock (navigating the pills used
     // to hide the chrome mid-travel).
-    var controlsTick by  mutableStateOf(0)
-
-    // Panel activity: any key (root preview) or
+    var controlsTick by remember { mutableStateOf(0) }
+    // Panel activity (1.22.8): any key (root preview) or
     // touch inside an open panel restarts the 15 s panel
     // auto-close — browsing a panel must not close it
     // mid-choice on either face.
-    var panelActivityTick by  mutableStateOf(0)
-
-    val lastPanelActivityMs =  longArrayOf(0L)
-
-    val lastPanelCloseMs =  longArrayOf(0L)
-
+    var panelActivityTick by remember { mutableStateOf(0) }
+    val lastPanelActivityMs = remember { longArrayOf(0L) }
+    val lastPanelCloseMs = remember { longArrayOf(0L) }
     // Throttle root-level activity ticks so D-pad scrolling never
     // recomposes the whole PlayerScreen on every keypress.
     fun reportPanelActivity() {
@@ -2006,8 +2053,8 @@ internal class PlayerController(
     // watching a show is remembered FOR THAT SHOW (the
     // player_sub_pref_$mediaId precedent) and restored when it
     // plays again; shows never set ride the global player_speed.
-    var showSpeedKey = args.mediaId?.let { "player_speed_$it" }
-    var speed by 
+    val showSpeedKey = mediaId?.let { "player_speed_$it" }
+    var speed by remember {
         mutableStateOf(
             if (showSpeedKey != null && prefs.contains(showSpeedKey)) {
                 prefs.getFloat(showSpeedKey, 1f)
@@ -2015,43 +2062,38 @@ internal class PlayerController(
                 prefs.getFloat(PlayerPrefs.KEY_SPEED, 1f)
             }
         )
-
-    var settingsOpen by  mutableStateOf(false)
-
+    }
+    var settingsOpen by remember { mutableStateOf(false) }
     // Which panel section a quick door asked to open expanded
-    // : "audio" / "subs" from the bottom bar's quick
+    // (1.5.0): "audio" / "subs" from the bottom bar's quick
     // doors; null from the gear (the panel's resting shape).
-    var settingsSection by  mutableStateOf<String?>(null)
-
+    var settingsSection by remember { mutableStateOf<String?>(null) }
     // Phone switcher door actually showing (gate
     // P1-4): tab taps move the panel's local door
     // without touching settingsSection, so the drain
     // upgrade + pending refresh key off this too.
-    var sheetDoor by  mutableStateOf<String?>(null)
-
-    // Full screen: the bottom bar's button
+    var sheetDoor by remember { mutableStateOf<String?>(null) }
+    // Full screen (1.12.0, phone only): the bottom bar's button
     // flips this; the effect below it drives the activity's
     // orientation and the system bars. There was no fullscreen
     // mechanism before — rotating the phone by hand was the
-    // only way, and the user called that "very bad".
-    // : Play goes straight to fullscreen
+    // only way, and the owner called that "very bad".
+    // 1.18.2 (owner): Play goes straight to fullscreen
     // video on phone. TV unaffected (effect gates !isTv).
-    // : keyed on the episode — every play starts
+    // 1.18.3: keyed on the episode — every play starts
     // fullscreen again, even when this core is reused for
     // the next episode (local road) or a fresh play after
     // backing out of one the viewer had un-fullscreened.
-    var fullScreen by 
+    var fullScreen by remember(mediaId, episodeNumber) {
         mutableStateOf(!context.isTv())
-
-    // Player settings + tracks: the stream's real track
+    }
+    // Player settings + tracks (1.1.6): the stream's real track
     // list, refreshed on every onTracksChanged; the separate-file
-    // audio pick (1 = the video's own audio, >= 0 = an index into
+    // audio pick (-1 = the video's own audio, >= 0 = an index into
     // the current link's audioUrls); and the persisted appearance /
     // resize / subtitle choices from PlayerPrefs.
-    var tracks by  mutableStateOf<Tracks?>(null)
-
-    var audioPick by  mutableStateOf(-1)
-
+    var tracks by remember { mutableStateOf<Tracks?>(null) }
+    var audioPick by remember { mutableStateOf(-1) }
     // Dub label = playback (fresh-review fix): picking a
     // Dub-labelled server auto-picks its dub audio track;
     // picking Soft/Hard returns to the original audio.
@@ -2062,52 +2104,46 @@ internal class PlayerController(
     // Soft/Hard return (and names the dub language a Dub
     // pick should prefer). Auto-picks never write per-show
     // memory, so switch-back is clean.
-    var serverAudioIntent by  mutableStateOf<String?>(null)
-
-    // Typed newest-wins audio intent.
-    var audioIntentRevision by 
+    var serverAudioIntent by remember { mutableStateOf<String?>(null) }
+    // Typed newest-wins audio intent (1.23.25).
+    var audioIntentRevision by remember {
         mutableLongStateOf(0L)
-
-    var typedAudioIntent by 
+    }
+    var typedAudioIntent by remember {
         mutableStateOf<AudioIntent?>(null)
-
-    var audioWatchdogKey by 
+    }
+    var audioWatchdogKey by remember {
         mutableStateOf("")
-
-    var manualAudioThisSession by  mutableStateOf(false)
-
-    var manualAudioLang by  mutableStateOf<String?>(null)
-
+    }
+    var manualAudioThisSession by remember { mutableStateOf(false) }
+    var manualAudioLang by remember { mutableStateOf<String?>(null) }
     // Same session truth for subtitles: a deliberate pick
     // this session outranks the protected remembered
     // subtitle choice when a Quality pick records intent.
-    var manualSubtitleThisSession by 
+    var manualSubtitleThisSession by remember {
         mutableStateOf(false)
-
-    // Remembered hoster+quality: a manual
+    }
+    // Remembered hoster+quality (1.23.18): a manual
     // pick is queued here and saved ONLY when that
     // exact link renders its first frame — a pick that
     // fails over never becomes the show's memory.
-    var pendingManualIntent by 
+    var pendingManualIntent by remember {
         mutableStateOf<Pair<VideoLink, String>?>(null)
-
-    var subSize by  mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1))
-
-    // Read in composition: a subtitle colour/preset
+    }
+    var subSize by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_SIZE, 1)) }
+    // Read in composition (1.22.7): a subtitle colour/preset
     // or player-background pick recomposes the core so the
     // AndroidView update re-applies the caption style and
     // the backdrop at once, even while paused (Patch D).
-    var subColorName =
+    val subColorName =
         com.xanyme.app.ui.theme.AppearanceStore.subtitleColorName
-    var subPresetValue =
+    val subPresetValue =
         com.xanyme.app.ui.theme.AppearanceStore.subtitlePreset
-    var playerBgValue =
+    val playerBgValue =
         com.xanyme.app.ui.theme.AppearanceStore.playerBackground
-    var subPos by  mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1))
-
-    var resizePref by  mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0))
-
-    // Per-show track memory: a subtitle or
+    var subPos by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_SUB_POSITION, 1)) }
+    var resizePref by remember { mutableStateOf(prefs.getInt(PlayerPrefs.KEY_RESIZE, 0)) }
+    // Per-show track memory (1.2.0, hygiene R5): a subtitle or
     // audio choice made while watching a show is remembered FOR
     // THAT SHOW and re-applied when the show plays again; the
     // global PlayerPrefs value remains the default for shows
@@ -2117,97 +2153,115 @@ internal class PlayerController(
     // pick (before any Quality pick) is remembered per-show
     // instead of forgotten next episode. No safe identity
     // (blank title, no id) = no key, never a shared bucket.
-    var showSubKey = perShowTrackPrefsKey(
-        "sub", args.mediaId, args.intentIdentityOverride, args.title
+    val showSubKey = perShowTrackPrefsKey(
+        "sub", mediaId, intentIdentityOverride, title
     )
-    var showAudioKey = perShowTrackPrefsKey(
-        "audio", args.mediaId, args.intentIdentityOverride, args.title
+    val showAudioKey = perShowTrackPrefsKey(
+        "audio", mediaId, intentIdentityOverride, title
     )
-    var subPref by 
+    var subPref by remember {
         mutableStateOf(
             (showSubKey?.let { prefs.getString(it, null) }
                 // Patch A: subtitles were Off when this
                 // show last played and no per-show manual
                 // pref says otherwise — resume stays Off.
-                ?: args.lastPlayedIdentity
+                ?: lastPlayedIdentity
                     ?.takeIf { it.subtitleMode == "off" }
                     ?.let { "off" }
                 ?: prefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto")) ?: "auto"
         )
-
-    var appliedSubPrefKey by  mutableStateOf<String?>(null)
-
+    }
+    var appliedSubPrefKey by remember { mutableStateOf<String?>(null) }
     // Second subtitles (simple on-demand): a stated
     // subtitle file parsed locally, second line only;
     // primary track/selection never touched. Per show.
-    var secondarySubLabel by 
+    var secondarySubLabel by remember(mediaId) {
         mutableStateOf(
             prefs.getString(
-                "secondary_sub_" + (args.mediaId ?: 0), "Off"
+                "secondary_sub_" + (mediaId ?: 0), "Off"
             ) ?: "Off"
         )
-
-    var secondaryCues by 
+    }
+    var secondaryCues by remember {
         mutableStateOf<List<SecondaryCue>>(emptyList())
-
-    var subTwinAttempt by  mutableStateOf(0)
-
-    var subHealAttempts by  mutableStateOf(0)
-
-    // Cue heal: selection is not cues. A
+    }
+    LaunchedEffect(
+        secondarySubLabel, currentIndex, videos
+    ) {
+        secondaryCues = emptyList()
+        if (secondarySubLabel == "Off") {
+            return@LaunchedEffect
+        }
+        val link = videos.getOrNull(currentIndex)
+            ?: return@LaunchedEffect
+        val entry = link.subtitleUrls.firstOrNull {
+            it.first.equals(
+                secondarySubLabel, ignoreCase = true
+            )
+        } ?: return@LaunchedEffect
+        val url = entry.second
+        if (!url.startsWith("http://") &&
+            !url.startsWith("https://")
+        ) {
+            return@LaunchedEffect
+        }
+        secondaryCues = withContext(
+            kotlinx.coroutines.Dispatchers.IO
+        ) {
+            // Shared client, subtitle-road headers
+            // (donor identity when borrowed), status
+            // checked, bounded streaming read.
+            fetchSecondarySubtitleCues(
+                url, subtitleHeadersFor(link)
+            )
+        }
+    }
+    var subTwinAttempt by remember { mutableStateOf(0) }
+    var subHealAttempts by remember { mutableStateOf(0) }
+    // Cue heal (1.22.15, row 128): selection is not cues. A
     // selected text track that produces ZERO cues while the
     // video actually plays for the watch window is swapped
     // for its twin / next language, capped per prepared
-    // item; tried tracks never repeat. Reset in prepare
+    // item; tried tracks never repeat. Reset in prepare()
     // and on a manual subtitle pick; Off and hard-sub
     // servers never heal (text stays disabled there).
-    var cueHealAttempts by  mutableStateOf(0)
-
-    var cueTriedTrackKeys by 
+    var cueHealAttempts by remember { mutableStateOf(0) }
+    var cueTriedTrackKeys by remember {
         mutableStateOf<Set<String>>(emptySet())
-
-    var cueSeenTrackKey by  mutableStateOf<String?>(null)
-
-    var cueWatchTrackKey by  mutableStateOf<String?>(null)
-
+    }
+    var cueSeenTrackKey by remember { mutableStateOf<String?>(null) }
+    var cueWatchTrackKey by remember { mutableStateOf<String?>(null) }
     // Accumulated PLAYING (episode) time with zero cues for
-    // the watched track, the last ticker
+    // the watched track (reviewer P1-2), the last ticker
     // instant it was accumulated at, and the position then —
     // together they tell honest playback from a seek, which
     // restarts the accumulation. Paused/buffering ticks
     // accumulate nothing.
-    var cueWatchAccumMs by  mutableLongStateOf(0L)
-
-    var cueWatchLastTickMs by  mutableLongStateOf(0L)
-
-    var cueWatchLastPositionMs by  mutableLongStateOf(-1L)
-
-    // Diagnostics text-track record de-dupe: one
+    var cueWatchAccumMs by remember { mutableLongStateOf(0L) }
+    var cueWatchLastTickMs by remember { mutableLongStateOf(0L) }
+    var cueWatchLastPositionMs by remember { mutableLongStateOf(-1L) }
+    // Diagnostics text-track record de-dupe (row 128): one
     // record per link + track set + selection, so a heal or
     // manual switch records its new selection as evidence.
-    var textTrackDiagKey by  mutableStateOf<String?>(null)
-
-    // No-subtitle player note: shown once per
+    var textTrackDiagKey by remember { mutableStateOf<String?>(null) }
+    // No-subtitle player note (1.22.16): shown once per
     // link (episode + url + index) after the settle window
     // of actual playing with zero text tracks; the watch
     // pair is the settle clock. Off/hard never consume the
     // once-key, so turning subtitles on later on the same
     // link still earns the note. Re-preparing the same
     // link (audio pick) does not repeat it.
-    var noSubNoteLinkKey by  mutableStateOf<String?>(null)
-
-    var noSubWatchLinkKey by  mutableStateOf<String?>(null)
-
-    var noSubWatchSinceMs by  mutableLongStateOf(0L)
-
-    // Dead-track player note: once per selected
+    var noSubNoteLinkKey by remember { mutableStateOf<String?>(null) }
+    var noSubWatchLinkKey by remember { mutableStateOf<String?>(null) }
+    var noSubWatchSinceMs by remember { mutableLongStateOf(0L) }
+    // Dead-track player note (1.22.16): once per selected
     // track key when the cue heal finds no alternate (or
     // its cap is spent) — the heal's Diagnostics line
     // alone left the viewer staring at a silent picture.
-    var cueDeadNoteTrackKey by 
+    var cueDeadNoteTrackKey by remember {
         mutableStateOf<String?>(null)
-
-    // Deferred subtitle note: a no-subtitle /
+    }
+    // Deferred subtitle note (reviewer P1): a no-subtitle /
     // dead-track / cue-heal note earned while a panel, the
     // lock, PiP, loading, an error or the resume prompt
     // covers the picture must not fire into the cover and
@@ -2215,61 +2269,54 @@ internal class PlayerController(
     // text; the key names its kind for delivery checks)
     // and shows when the picture is clear. A fresh prepare
     // or a manual subtitle pick supersedes it.
-    var pendingSubtitleNote by 
+    var pendingSubtitleNote by remember {
         mutableStateOf<Pair<String, String>?>(null)
-
-    // Tracks-ready settle: an early Tracks
+    }
+    // Tracks-ready settle (reviewer P1): an early Tracks
     // update can carry NO groups at all — that is "not
     // reported yet", never "this stream has no subtitles".
     // The panel may only claim an empty list once groups
     // exist, or once the stream has PLAYED the settle
     // window with groups still empty (the no-subtitle
-    // note's own evidence bar). Keyed per link; prepare
+    // note's own evidence bar). Keyed per link; prepare()
     // resets it, so a re-prepare never inherits readiness.
-    var tracksSettledLinkKey by 
+    var tracksSettledLinkKey by remember {
         mutableStateOf<String?>(null)
-
-    var tracksSettleWatchKey by 
+    }
+    var tracksSettleWatchKey by remember {
         mutableStateOf<String?>(null)
-
-    var tracksSettleSinceMs by  mutableLongStateOf(0L)
-
-    var appliedAudioKey by  mutableStateOf<String?>(null)
-
-    // Preferred track languages: the Settings-level
+    }
+    var tracksSettleSinceMs by remember { mutableLongStateOf(0L) }
+    var appliedAudioKey by remember { mutableStateOf<String?>(null) }
+    // Preferred track languages (1.3.0, C5): the Settings-level
     // defaults, consulted at episode start under the per-show
     // memory (a per-show track/off choice wins outright; under
     // Auto the subtitle preference still picks the language,
-    // ). Read once per player open.
-    val prefSubLang =  prefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: ""
-
-    val prefAudioLang =  prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: ""
-
-    // Autoplay next episode (Settings switch, ): read once
+    // 1.22.13). Read once per player open.
+    val prefSubLang = remember { prefs.getString(PlayerPrefs.KEY_SUB_LANG, "") ?: "" }
+    val prefAudioLang = remember { prefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "" }
+    // Autoplay next episode (Settings switch, 1.6.0): read once
     // per player open, like the language prefs above. Default
     // TRUE is the shipped behaviour — the up-next card counts
     // down and auto-advances. When off, the card is shown with
     // its countdown already stopped (see the STATE_ENDED site),
     // so it stays as a manual Play-now door and never advances
     // on its own.
-    var prefAutoplayNext by  mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true))
-
+    var prefAutoplayNext by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, true)) }
     // Auto-skip (Round 1): read once per player open, like the
     // autoplay switch above. Default off = manual pill only.
-    // Separate OP/ED auto-skip; each defaults to
+    // Separate OP/ED auto-skip (1.22.5); each defaults to
     // the legacy combined switch so existing viewers keep
     // their behaviour until they split it.
-    var prefAutoSkipOp by  mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false)))
-
-    var prefAutoSkipEd by  mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false)))
-
+    var prefAutoSkipOp by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
+    var prefAutoSkipEd by remember { mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, prefs.getBoolean(PlayerPrefs.KEY_AUTO_SKIP, false))) }
     // Skip mode (Patch F3): Button / Auto / Auto once /
     // Off. The OP/ED switches above still choose which
     // segments auto applies to; Off hides the pill too.
-    var prefSkipMode by 
+    var prefSkipMode by remember {
         mutableStateOf(PlayerPrefs.skipMode(prefs))
-
-    // Picture in picture: the action itself is
+    }
+    // Picture in picture (1.22.5): the action itself is
     // built after exoPlayer exists (aspect from the real
     // video size); see pipAction below.
     fun autoSkipFor(type: String?): Boolean {
@@ -2284,57 +2331,47 @@ internal class PlayerController(
             else -> prefAutoSkipOp && prefAutoSkipEd
         }
     }
-    // Skip times: the episode's raw AniSkip
+    // Skip times (1.3.0, Part B): the episode's raw AniSkip
     // results; length-matching against the real duration happens
     // where the intervals are read (the duration is only known
     // once the stream reports it).
-    var skipRaw by  mutableStateOf<List<com.xanyme.app.data.RawSkip>>(emptyList())
-
+    var skipRaw by remember { mutableStateOf<List<com.xanyme.app.data.RawSkip>>(emptyList()) }
     // Whether the skip pill held focus when its interval ended —
     // its exit then hands focus to the seek bar explicitly
     // instead of letting it die with the pill (the focus-death
-    // family the anchor repair closed for the controls).
-    var skipPillFocused by  mutableStateOf(false)
-
+    // family the 1.2.1 anchor repair closed for the controls).
+    var skipPillFocused by remember { mutableStateOf(false) }
     // The last interval the pill showed: its exit animation
     // keeps rendering it after the play head leaves the
     // interval (the live value is already null by then).
-    var lastSkip by  mutableStateOf<com.xanyme.app.data.SkipInterval?>(null)
-
-    // skip auto window (10 s from segment start).
-    var skipAutoWindow by  mutableStateOf(false)
-
-    var skipWindowKey by  mutableStateOf<String?>(null)
-
-    val skipGate =  FocusGate()
-
-    val seekGate =  FocusGate()
-
-    // TV top row: Lock/Fit/Speed live above the
+    var lastSkip by remember { mutableStateOf<com.xanyme.app.data.SkipInterval?>(null) }
+    // 1.22.10 skip auto window (10 s from segment start).
+    var skipAutoWindow by remember { mutableStateOf(false) }
+    var skipWindowKey by remember { mutableStateOf<String?>(null) }
+    val skipGate = remember { FocusGate() }
+    val seekGate = remember { FocusGate() }
+    // TV top row (1.22.9): Lock/Fit/Speed live above the
     // seek bar, reached by Up from it (Option A layout);
     // the requester is shared so seek-Up and the top row's
     // restorer name the same node.
-    val topRowRequester =  FocusRequester()
-
-    // Stream failover: when a merged separate-audio playback
+    val topRowRequester = remember { FocusRequester() }
+    // Stream failover (1.1.7): when a merged separate-audio playback
     // dies, it gets ONE automatic retry as the plain video before
     // anything is shown as an error; when a video link itself dies,
     // the player walks to the next link the source returned. A
     // transient note over the picture says what it did.
-    var mergeFallbackUsed by  mutableStateOf(false)
-
-    // Heard-audio retry: merged
+    var mergeFallbackUsed by remember { mutableStateOf(false) }
+    // Heard-audio retry (1.22.64 AnimeX): merged
     // audio that already played is not false —
     // one same-link retry before any fallback.
     // Reset with mergeFallbackUsed on every new
-    // link/server/audio pick: a retry
+    // link/server/audio pick (1.22.66): a retry
     // spent on an earlier server must not deny
     // the next server its heard-audio retry.
-    var mergeHeardRetryUsed by 
+    var mergeHeardRetryUsed by remember {
         mutableStateOf(false)
-
-    var playerNote by  mutableStateOf<String?>(null)
-
+    }
+    var playerNote by remember { mutableStateOf<String?>(null) }
     // Second-domain Unlock door for THIS episode: set
     // when a stream failure's marker named a video-server
     // host (the bridge records it; an effect below adopts
@@ -2344,20 +2381,20 @@ internal class PlayerController(
     // when its unlock finishes and the same-source retry
     // starts; a fresh marker failure records a fresh
     // door, but the panel never reopens by itself.
-    var unlockDoor by 
+    var unlockDoor by remember {
         mutableStateOf<
             com.xanyme.app.data.SourceWebUnlock.VideoServerDoor?
         >(null)
-
+    }
     // True when the door was adopted while its own
     // source was already playing (the Dub-drain door
     // beside working Sub playback): that door stands
     // until tapped — playing success clears a door
     // only when the source STARTS playing after the
-    // failure that earned it.
-    var unlockDoorBesidePlayback by 
+    // failure that earned it (reviewer P1).
+    var unlockDoorBesidePlayback by remember {
         mutableStateOf(false)
-
+    }
     // Unlock player release (Patch 4): opening Unlock
     // pauses AND releases Media3 (decoder claim
     // unproven, RAM/decoder pressure on low boxes is
@@ -2365,161 +2402,144 @@ internal class PlayerController(
     // on a cancel is parked here. A finished unlock
     // retries the same episode/server/quality instead
     // and never restores the parked link.
-    var unlockRestoreLink by 
+    var unlockRestoreLink by remember {
         mutableStateOf<VideoLink?>(null)
-
-    var unlockRestorePosMs by 
+    }
+    var unlockRestorePosMs by remember {
         mutableStateOf(0L)
-
-    var unlockRetryStarted by 
+    }
+    var unlockRetryStarted by remember {
         mutableStateOf(false)
-
-    // Brief seek note: hidden-controls
-    // Left/Right seek shows "-10s 12:34" for ~1.4 s while
+    }
+    // Brief seek note (1.22.12, row 107): hidden-controls
+    // Left/Right seek shows "-10s  12:34" for ~1.4 s while
     // the controls stay hidden. Tick-keyed so repeat
     // presses restart the brief window.
-    var seekNote by  mutableStateOf<String?>(null)
-
-    var seekNoteTick by  mutableStateOf(0)
-
-    // Stream-typing recovery: per-link retry bookkeeping.
+    var seekNote by remember { mutableStateOf<String?>(null) }
+    var seekNoteTick by remember { mutableStateOf(0) }
+    // Stream-typing recovery (1.1.9): per-link retry bookkeeping.
     // A link whose bytes defeat the extractors gets ONE retry typed
-    // as HLS; a link that DECLARED a format (its URL names.m3u8 /
+    // as HLS; a link that DECLARED a format (its URL names .m3u8 /
     // .mpd) and still fails gets ONE retry untyped — then the walk
     // moves on. Indices reset whenever the link set changes.
-    var hlsRetriedIndex by  mutableStateOf(-1)
-
-    var untypedRetriedIndex by  mutableStateOf(-1)
-
+    var hlsRetriedIndex by remember { mutableStateOf(-1) }
+    var untypedRetriedIndex by remember { mutableStateOf(-1) }
     // What the CURRENT prepare typed its link as, so ready
     // can learn a proved hidden-HLS shape and a format
-    // failure can evict a wrong lesson. Set by prepare
+    // failure can evict a wrong lesson. Set by prepare()
     // itself — every road (failover, switch, retry) is
     // covered, and none of them writes the viewer's
     // remembered audio/quality/subtitle intent.
-    var preparedMimeOverride by 
+    var preparedMimeOverride by remember {
         mutableStateOf(
             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
         )
-
-    var preparedLinkUrl by  mutableStateOf("")
-
-    var streamSniffRetriedIndex by  mutableStateOf(-1)
-
-    var headerRetriedIndex by  mutableStateOf(-1)
-
-    var cleanSubtitleUrls by  mutableStateOf<Set<String>>(emptySet())
-
-    // Cross-source failover state: the source name to
+    }
+    var preparedLinkUrl by remember { mutableStateOf("") }
+    var streamSniffRetriedIndex by remember { mutableStateOf(-1) }
+    var headerRetriedIndex by remember { mutableStateOf(-1) }
+    var cleanSubtitleUrls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // Cross-source failover state (1.1.9): the source name to
     // credit in notes/diagnostics (seeded from the caller, then
     // tracked locally as failovers land), and whether the error
     // view should offer a manual switch. Repeat failovers need no
     // gate flag: the caller's loader excludes every source already
     // tried, so each attempt moves forward and the well runs dry
     // exactly when no source is left.
-    var activeSourceName by  mutableStateOf(args.sourceName)
-
+    var activeSourceName by remember { mutableStateOf(sourceName) }
     // The serving source/episode identity of the CURRENT
-    // link set: late hoster arrivals merge
+    // link set (reviewer P1): late hoster arrivals merge
     // into Quality only when both match — a download or
     // another episode's background answer never lands in
     // this episode's list.
-    var servingSourceId by  mutableStateOf(0L)
-
-    var servingEpisodeUrl by  mutableStateOf("")
-
+    var servingSourceId by remember { mutableStateOf(0L) }
+    var servingEpisodeUrl by remember { mutableStateOf("") }
     // Patch A: the serving show's own URL/title beside
     // the source/episode identity — the last-played
     // record written on first frame names all of them.
-    var servingAnimeUrl by  mutableStateOf("")
-
-    var servingAnimeTitle by  mutableStateOf("")
-
-    // Remembered quality types: types
+    var servingAnimeUrl by remember { mutableStateOf("") }
+    var servingAnimeTitle by remember { mutableStateOf("") }
+    // Remembered quality types (1.22.11, row 98): types
     // the embedded tracks proved at play time, per
     // source+server, so a later episode's unmarked rows
     // can still say Soft/Dub honestly. Written below,
     // only from embedded evidence.
-    var rememberedQualityTypes by 
+    var rememberedQualityTypes by remember {
         mutableStateOf(
             parseQualityTypeMemory(
                 prefs.getString("player_quality_type_memory", null)
             )
         )
-
+    }
     // Per-show playback intent (manual Quality choice) and
-    // subtitle check memory. Intent identity is stable per
+    // subtitle proof memory. Intent identity is stable per
     // show (AniList id, or source+show for source-only
     // plays); a show with no intent rides the global
     // preferred type, hard-sub by default.
-    var intentIdentity = playbackIntentIdentity(
-        args.mediaId, args.intentIdentityOverride, args.title
+    val intentIdentity = playbackIntentIdentity(
+        mediaId, intentIdentityOverride, title
     )
-    var intentPrefsKey = 
+    val intentPrefsKey = remember(intentIdentity) {
         playbackIntentPrefsKey(intentIdentity)
-
-    var playbackIntent by 
+    }
+    var playbackIntent by remember(intentPrefsKey) {
         mutableStateOf(
             parsePlaybackIntent(prefs.getString(intentPrefsKey, null))
         )
-
-    var subtitleProofMemory by 
+    }
+    var subtitleProofMemory by remember {
         mutableStateOf(
             parseSubtitleProofMemory(
                 prefs.getString("player_subtitle_proof_memory", null),
                 System.currentTimeMillis()
             )
         )
-
+    }
     // Subtitle format hardening state: sniffed MIME
     // corrections per link+subtitle index, files already
     // sniffed, formats proved by sniff/cues, alternate-parser
     // attempts, and the per-episode subtitle server-fallback
     // cap. None of this writes the viewer's intent.
-    var subtitleMimeOverrides by 
+    var subtitleMimeOverrides by remember {
         mutableStateOf<Map<String, String>>(emptyMap())
-
-    var subtitleSniffedKeys by 
+    }
+    var subtitleSniffedKeys by remember {
         mutableStateOf<Set<String>>(emptySet())
-
-    var subtitleFormatProvedKeys by 
+    }
+    var subtitleFormatProvedKeys by remember {
         mutableStateOf<Set<String>>(emptySet())
-
-    var subtitleParserRetryCounts by 
+    }
+    var subtitleParserRetryCounts by remember {
         mutableStateOf<Map<String, Int>>(emptyMap())
-
-    var subtitleServerFallbacks by  mutableStateOf(0)
-
-    var subtitleCheckingNoteKey by 
+    }
+    var subtitleServerFallbacks by remember { mutableStateOf(0) }
+    var subtitleCheckingNoteKey by remember {
         mutableStateOf<String?>(null)
-
-    var showSourceOffer by  mutableStateOf(false)
-
-    var pendingSeekMs by  mutableLongStateOf(0L)
-
-    // The carried place: prepare records
+    }
+    var showSourceOffer by remember { mutableStateOf(false) }
+    var pendingSeekMs by remember { mutableLongStateOf(0L) }
+    // The carried place (1.22.42): prepare() records
     // the start it was handed, so a server/audio/
     // subtitle change buffering toward the middle can
     // never hand External (or the next change) the
     // 0–4 s live head of the new stream.
-    var carriedPlaceMs by  mutableLongStateOf(0L)
-
-    var externalResumeAtLaunchMs by 
+    var carriedPlaceMs by remember { mutableLongStateOf(0L) }
+    var externalResumeAtLaunchMs by remember {
         mutableLongStateOf(0L)
-
-    var watchedMarked by 
+    }
+    var watchedMarked by remember(mediaId, episodeNumber) {
         mutableStateOf(false)
-
-    // History write throttle: first
+    }
+    // History write throttle (1.23.17 review): first
     // persist writes, then at most once a minute or
     // when a blank title becomes real — no 5s write
     // churn / Flow invalidation during playback.
-    var lastHistoryWriteMs by 
+    var lastHistoryWriteMs by remember(mediaId, episodeNumber) {
         mutableLongStateOf(0L)
-
-    var lastHistoryTitle by 
+    }
+    var lastHistoryTitle by remember(mediaId, episodeNumber) {
         mutableStateOf("")
-
+    }
     // External player: the Settings choice, read once when
     // this episode's core opens (each episode gets a fresh
     // core, so "ask" asks every episode and "external"
@@ -2529,279 +2549,267 @@ internal class PlayerController(
     // panel's "Open in external player" row stays available
     // either way.
     // An external-finish auto-advance (any mode, P1
-    // ) carries the external choice into this
+    // 1.22.40) carries the external choice into this
     // episode exactly once; otherwise the Settings
     // mode stands.
-    val playerChoice = 
-        if (ExternalPlayer.consumeContinueExternal(args.mediaId)) {
+    val playerChoice = remember {
+        if (ExternalPlayer.consumeContinueExternal(mediaId)) {
             ExternalPlayer.MODE_EXTERNAL
         } else {
             ExternalPlayer.mode(prefs)
         }
-
+    }
     // Resolution variant pick (Quality panel): 0 = Auto
     // (adaptive best, the default), else the manual height
     // (1080/720/480…), remembered across episodes/servers
     // and landed on the nearest height a new master offers
     // (nearestVariantHeight). Applied as a video
-    // TrackSelectionOverride; prepare clears the override
+    // TrackSelectionOverride; prepare() clears the override
     // so it can never pin a dead group from the old stream,
     // and the effect beside the options re-applies it once
     // per link when the new track list lands.
-    var variantManualHeight by 
+    var variantManualHeight by remember {
         mutableStateOf(
             prefs.getInt("player_variant_height", 0)
                 .coerceAtLeast(0)
         )
-
-    var appliedVariantLinkKey by 
+    }
+    var appliedVariantLinkKey by remember {
         mutableStateOf<String?>(null)
-
+    }
     // Exact bitrate of a manifest tap on THIS link
     // (review blocker): the tap pins that exact track,
     // never the nearest bitrate. Scoped to the link it
     // was tapped on; a new link rides the remembered
     // height road again.
-    var variantManualBitrate by 
+    var variantManualBitrate by remember {
         mutableStateOf(0)
-
-    var variantManualBitrateLinkKey by 
+    }
+    var variantManualBitrateLinkKey by remember {
         mutableStateOf<String?>(null)
-
+    }
     // Height the exact bitrate was tapped at; 0 =
     // bitrate-only tap (height never stated).
-    var variantManualBitrateHeight by 
+    var variantManualBitrateHeight by remember {
         mutableStateOf(0)
-
-    lateinit var externalDecisionMadeState: androidx.compose.runtime.MutableState<Boolean>
-    var externalDecisionMade: Boolean
-        get() = externalDecisionMadeState.value
-        set(value) { externalDecisionMadeState.value = value }
+    }
+    // Saveable: if the process dies while the other player
+    // is in front (a real risk on a 2 GB TV box), the return
+    // must still land — and Stage 2 must not launch the
+    // other player again in a loop.
+    var externalDecisionMade by rememberSaveable {
+        mutableStateOf(false)
+    }
     // Patch 2: Ask is ONE ask (the player picker, which
     // also offers Watch in Xanyme) and the dead
     // pre-launch Hard/Soft/Dub dialog is removed — it
     // was never opened. External hands over the
     // Details/Quality-selected stream directly.
-    var externalReturnAskOpen by  mutableStateOf(false)
-
-    var externalMessage by  mutableStateOf<String?>(null)
-
-    var externalMessagePlaysInternal by 
+    var externalReturnAskOpen by remember { mutableStateOf(false) }
+    var externalMessage by remember { mutableStateOf<String?>(null) }
+    var externalMessagePlaysInternal by remember {
         mutableStateOf(false)
-
-    lateinit var externalAwaitingReturnState: androidx.compose.runtime.MutableState<Boolean>
-    var externalAwaitingReturn: Boolean
-        get() = externalAwaitingReturnState.value
-        set(value) { externalAwaitingReturnState.value = value }
+    }
+    var externalAwaitingReturn by rememberSaveable {
+        mutableStateOf(false)
+    }
     // Set by the resolve-stage failover (which runs before
     // launchExternalPlayer is declared) when the first
     // source fails and the external choice is still owed;
     // an effect below performs the launch.
-    var externalLaunchPending by  mutableStateOf(false)
-
-    lateinit var externalLaunchedAtMsState: androidx.compose.runtime.MutableLongState
-    var externalLaunchedAtMs: Long
-        get() = externalLaunchedAtMsState.value
-        set(value) { externalLaunchedAtMsState.value = value }
-    lateinit var externalDroppedHeadersState: androidx.compose.runtime.MutableState<Boolean>
-    var externalDroppedHeaders: Boolean
-        get() = externalDroppedHeadersState.value
-        set(value) { externalDroppedHeadersState.value = value }
-    // : subtitle download for the handoff is in
+    var externalLaunchPending by remember { mutableStateOf(false) }
+    var externalLaunchedAtMs by rememberSaveable {
+        mutableLongStateOf(0L)
+    }
+    var externalDroppedHeaders by rememberSaveable {
+        mutableStateOf(false)
+    }
+    // Row 184: subtitle download for the handoff is in
     // flight (double-tap must not launch twice), and the
     // internal player was STOPPED for the handoff (pause
     // alone kept buffering/decoding behind VLC — the lag),
     // so a return/blocked road must re-prepare the link.
-    var externalPreparing by  mutableStateOf(false)
-
+    var externalPreparing by remember { mutableStateOf(false) }
     // Prepare token: a source switch (or a newer handoff)
     // invalidates an in-flight external prepare, so a stale
     // launch can never fire for a link no longer playing.
-    var externalPrepareToken by  mutableStateOf(0)
-
-    lateinit var externalStoppedInternalState: androidx.compose.runtime.MutableState<Boolean>
-    var externalStoppedInternal: Boolean
-        get() = externalStoppedInternalState.value
-        set(value) { externalStoppedInternalState.value = value }
-    // Back from the other player parks PAUSED (user
-    // regression: internal continued playing).
-    // While parked, no prepare may autoplay — error /
+    var externalPrepareToken by remember { mutableStateOf(0) }
+    var externalStoppedInternal by rememberSaveable {
+        mutableStateOf(false)
+    }
+    // Back from the other player parks PAUSED (owner
+    // 1.22.39 regression: internal continued playing).
+    // While parked, no prepare() may autoplay — error /
     // stall / audio-intent retries all prepare(play=true)
     // and would resurrect playback behind the note. An
     // explicit Play (isPlaying true) clears the park.
-    var externalParked by  mutableStateOf(false)
-
-    lateinit var externalUsedThisEpisodeState: androidx.compose.runtime.MutableState<Boolean>
-    var externalUsedThisEpisode: Boolean
-        get() = externalUsedThisEpisodeState.value
-        set(value) { externalUsedThisEpisodeState.value = value }
-    // TV player picker: Xanyme's own D-pad list of
+    var externalParked by remember { mutableStateOf(false) }
+    // The External button/door was used for THIS
+    // episode, whatever the Settings mode: an external
+    // finish then auto-advances when auto-next is on
+    // (P1, 1.22.40), not only in External mode.
+    var externalUsedThisEpisode by rememberSaveable {
+        mutableStateOf(false)
+    }
+    // TV player picker (row 192): Xanyme's own D-pad list of
     // the other players that can take this episode, shown
     // instead of the system chooser (unreliable/absent as a
     // D-pad surface on TV boxes). The pending handoff rides
     // beside it so a pick launches exactly that app, and a
     // cancel restores internal playback with no error.
-    var externalPickerChoices by 
+    var externalPickerChoices by remember {
         mutableStateOf<List<ExternalPlayer.PlayerChoice>?>(null)
-
+    }
     // Pick-before-prepare: the picker holds the pending
     // link/subtitle/title, and prepare runs only for the
     // CHOSEN player (proxy vs direct depends on it; no
     // proxy/subtitle download is held while picking).
-    var externalPendingLink by 
+    var externalPendingLink by remember {
         mutableStateOf<com.xanyme.app.data.VideoLink?>(null)
-
-    var externalPendingSubLang by  mutableStateOf("")
-
-    var externalPendingTitle by  mutableStateOf("")
-
-    var externalPendingRememberPick by 
+    }
+    var externalPendingSubLang by remember { mutableStateOf("") }
+    var externalPendingTitle by remember { mutableStateOf("") }
+    var externalPendingRememberPick by remember {
         mutableStateOf(false)
-
-    var externalPendingSourceKey by 
+    }
+    var externalPendingSourceKey by remember {
         mutableStateOf("")
-
-    var externalPendingResumeMs by  mutableLongStateOf(0L)
-
-    var externalPendingPlaysInternal by 
+    }
+    var externalPendingResumeMs by remember { mutableLongStateOf(0L) }
+    var externalPendingPlaysInternal by remember {
         mutableStateOf(false)
-
+    }
     // Back-chain cancel request for the picker: the back
     // handler is declared before the picker functions, so
     // it asks via this tick and an effect beside those
     // functions performs the restore.
-    var externalPickerCancelTick by  mutableStateOf(0)
-
-    lateinit var externalLaunchedPackageState: androidx.compose.runtime.MutableState<String?>
-    var externalLaunchedPackage: String?
-        get() = externalLaunchedPackageState.value
-        set(value) { externalLaunchedPackageState.value = value }
-    lateinit var externalLaunchedLabelState: androidx.compose.runtime.MutableState<String?>
-    var externalLaunchedLabel: String?
-        get() = externalLaunchedLabelState.value
-        set(value) { externalLaunchedLabelState.value = value }
-    lateinit var externalLaunchedActivityState: androidx.compose.runtime.MutableState<String?>
-    var externalLaunchedActivity: String?
-        get() = externalLaunchedActivityState.value
-        set(value) { externalLaunchedActivityState.value = value }
-    lateinit var externalLaunchedRoadState: androidx.compose.runtime.MutableState<String>
-    var externalLaunchedRoad: String
-        get() = externalLaunchedRoadState.value
-        set(value) { externalLaunchedRoadState.value = value }
-    lateinit var externalLaunchedSourceKeyState: androidx.compose.runtime.MutableState<String>
-    var externalLaunchedSourceKey: String
-        get() = externalLaunchedSourceKeyState.value
-        set(value) { externalLaunchedSourceKeyState.value = value }
+    var externalPickerCancelTick by remember { mutableStateOf(0) }
+    // Remembered-player road (owner, 2026-12-18): External
+    // player opens the remembered app DIRECTLY (both faces);
+    // the picker shows only when nothing is remembered,
+    // Ask-every-time picked "Another player", the panel row
+    // asks to choose, or a quick bounce offered another
+    // road. The launched package/activity/road ride beside
+    // the handoff for the bounce check + Diagnostics
+    // (never a URL or token).
+    // Saveable launch metadata: if the process dies while
+    // the other player is in front (2 GB box), the return
+    // still knows which player/source/road it was.
+    var externalLaunchedPackage by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedLabel by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedActivity by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    var externalLaunchedRoad by rememberSaveable {
+        mutableStateOf("")
+    }
+    var externalLaunchedSourceKey by rememberSaveable {
+        mutableStateOf("")
+    }
     // Segments the proxy had served when the other
     // player launched (preflight included): a return
     // with no NEW segment never played, however long
-    // its loading screen sat.
-    var externalSegmentBaseline by 
+    // its loading screen sat (1.22.41 bounce evidence).
+    var externalSegmentBaseline by remember {
         mutableStateOf(0)
-
-    var externalBounceOpen by  mutableStateOf(false)
-
-    var externalBounceResumeMs by 
+    }
+    var externalBounceOpen by remember { mutableStateOf(false) }
+    var externalBounceResumeMs by remember {
         mutableLongStateOf(0L)
-
+    }
     // Whether the open picker may show "Other apps" detail
     // (HLS stream: stock/gallery players may not play it).
-    var externalPickerIsHls by  mutableStateOf(false)
-
+    var externalPickerIsHls by remember { mutableStateOf(false) }
     // Buffered-ahead position for the seek bar's middle segment
-    // : the ticker keeps it beside positionMs.
-    var bufferedMs by  mutableLongStateOf(0L)
-
-    // Self-healing decoder retry: one software-
+    // (1.15.0, C-B8): the ticker keeps it beside positionMs.
+    var bufferedMs by remember { mutableLongStateOf(0L) }
+    // Self-healing decoder retry (1.15.0, C-B7): one software-
     // preferring retry per link set; reset whenever the link set
     // changes (Stage 2 / cross-source failover).
-    var softwareRetryUsed by  mutableStateOf(false)
-
-    // -fixed: signed stream URL
+    var softwareRetryUsed by remember { mutableStateOf(false) }
+    // Row 334 reviewer-fixed: signed stream URL
     // 401/403 re-extracts ONCE per episode+source
     // (keyed, so a new episode or source gets its
     // own once; the old bare boolean spent it for
     // the whole player session). Signed CDN URL
     // itself is never rewritten.
-    var signedReextractKey by 
+    var signedReextractKey by remember {
         mutableStateOf("")
-
-    // Resolve-stage failover: one automatic
+    }
+    // Resolve-stage failover (1.17.1, Defect 5): one automatic
     // next-source attempt when the loader itself fails, per
     // load — Stage 2 resets it beside softwareRetryUsed.
-    var resolveFailoverUsed by  mutableStateOf(false)
-
-    // Prefetch runs once per episode open.
-    var prefetchLaunched by  mutableStateOf(false)
-
-    // Sleep timer: a duration pick stores an ABSOLUTE
+    var resolveFailoverUsed by remember { mutableStateOf(false) }
+    // Prefetch runs once per episode open (1.15.0, C-B8).
+    var prefetchLaunched by remember { mutableStateOf(false) }
+    // Sleep timer (1.16.0): a duration pick stores an ABSOLUTE
     // end time; the remaining whole minutes ride along for the
     // TV chrome's "Sleep in N min" line. "End of episode" is a
     // flag the STATE_ENDED choke point reads instead of the
     // clock. All three die with the player screen — nothing is
     // persisted, by design.
-    var sleepEndAtMs by  mutableStateOf<Long?>(null)
-
-    var sleepMinutes by  mutableStateOf(0)
-
-    var sleepRemainingMin by  mutableStateOf<Int?>(null)
-
-    var sleepAtEpisodeEnd by  mutableStateOf(false)
-
-    // In-player source switching: the options
+    var sleepEndAtMs by remember { mutableStateOf<Long?>(null) }
+    var sleepMinutes by remember { mutableStateOf(0) }
+    var sleepRemainingMin by remember { mutableStateOf<Int?>(null) }
+    var sleepAtEpisodeEnd by remember { mutableStateOf(false) }
+    // In-player source switching (1.17.0, spec §4): the options
     // panel's open flag, and the switching flag — while a switch
     // resolves, the loading spinner shows OVER the still-playing
     // picture; the current link set is never torn down until a
     // Success replaces it.
-    var sourcesOpen by  mutableStateOf(false)
-
-    // Persistent pick outcome.
-    var pickOutcome by  mutableStateOf("")
-
-    // Manual pick expectation: the
+    var sourcesOpen by remember { mutableStateOf(false) }
+    // Persistent pick outcome (1.23.29).
+    var pickOutcome by remember { mutableStateOf("") }
+    // Manual pick expectation (1.23.30 gate): the
     // tapped server/quality label + its exact link.
     // "Playing" is claimed only on that link's
     // first frame; an error/stall/failover before
     // it names the plain reason in-panel — never
     // a silent revert to the previous row.
-    var manualPickLabel by 
+    var manualPickLabel by remember {
         mutableStateOf("")
-
-    var manualPickUrl by 
+    }
+    var manualPickUrl by remember {
         mutableStateOf("")
-
+    }
     // Explicit viewer pause only (watchdog).
-    var explicitUserPaused by 
+    var explicitUserPaused by remember {
         mutableStateOf(false)
-
-    var sourceSwitching by  mutableStateOf(false)
-
+    }
+    LaunchedEffect(sourcesOpen) {
+        if (sourcesOpen) {
+            onSourcesPanelOpen?.invoke()
+        }
+    }
+    LaunchedEffect(settingsOpen) {
+        if (!settingsOpen) pickOutcome = ""
+    }
+    var sourceSwitching by remember { mutableStateOf(false) }
     // The switch TARGET's name, kept as internal state
     // only (Patch A clean loading): the spinner/bar/note
     // never show it — names live in Diagnostics and
     // Copy report, and in the Source picker the viewer
     // chose from.
-    var switchingTargetName by  mutableStateOf<String?>(null)
-
+    var switchingTargetName by remember { mutableStateOf<String?>(null) }
     // The resolve job currently owning the screen; a newer
     // pick cancels it outright instead of letting it burn
     // the source's limit behind the generation guard.
-    var resolveJob by  mutableStateOf<Job?>(null)
-
-    var resolveJobKind by  mutableStateOf("")
-
+    var resolveJob by remember { mutableStateOf<Job?>(null) }
+    var resolveJobKind by remember { mutableStateOf("") }
     // A stream error that landed while a switch was
     // resolving: held, then walked if the switch fails —
     // never allowed to fight the switch mid-flight.
-    var deferredStreamError by  mutableStateOf<String?>(null)
-
-    var deferredStall by  mutableStateOf(false)
-
+    var deferredStreamError by remember { mutableStateOf<String?>(null) }
+    var deferredStall by remember { mutableStateOf(false) }
     // Dropped hosters of the CURRENT link set, named in the
     // Quality header (not only in a fading note).
-    var currentDroppedHosters by 
+    var currentDroppedHosters by remember {
         mutableStateOf<List<ExtensionBridge.DroppedHoster>>(emptyList())
-
+    }
     // Servers the walk skipped/left untried or
     // failed, still pending in the bridge: Quality
     // shows every one as a typed tappable row in its
@@ -2809,20 +2817,19 @@ internal class PlayerController(
     // slot, bypassing the walk gates). Busy slotId =
     // the pick in flight; closing the panel stops the
     // drain, never the pick.
-    var pendingServerRows by 
+    var pendingServerRows by remember {
         mutableStateOf<
             List<ExtensionBridge.PendingServerRow>
         >(emptyList())
-
+    }
     // Union by slotId within one source+episode
-    // : a shown row is replaced
+    // (1.23.25 panel truth): a shown row is replaced
     // in place with its fresh state, new rows append,
     // absent rows drop (answered/failed/stale — the
     // panel shows the truth, no ghosts). A new
     // source/episode replaces the list whole: stale
     // rows never ride into the new key.
-    var pendingUnionKey by  mutableStateOf("")
-
+    var pendingUnionKey by remember { mutableStateOf("") }
     fun unionPendingRows(
         sourceId: Long, episodeUrl: String,
         fresh: List<ExtensionBridge.PendingServerRow>
@@ -2834,114 +2841,113 @@ internal class PlayerController(
             pendingServerRows, fresh, sameKey
         )
     }
-    var pendingPickBusy by 
+    var pendingPickBusy by remember {
         mutableStateOf<String?>(null)
-
+    }
     // The ONE hand-pick job: a newer tap cancels the
     // older pick outright (supersede), instead of two
     // picks racing removeByName / extracting in
     // parallel against one source while the loser's
-    // result was silently discarded.
-    var pendingPickJob by 
+    // result was silently discarded (1.23.20).
+    var pendingPickJob by remember {
         mutableStateOf<Job?>(null)
-
+    }
     // Full identity of the in-flight hand pick
     // (source|episode|server): a repeat tap on the
     // SAME busy pending row is a no-op below, while
     // a different server (or episode) still
     // supersedes for real.
-    var pendingPickIdentity by 
+    var pendingPickIdentity by remember {
         mutableStateOf<String?>(null)
-
-    // Details fill / Load all: fills
+    }
+    // Details fill / Load all (1.23.30): fills
     // automatically after the first frame (bounded,
     // per-host 1, 429 stops all, buffering pauses
     // launches); Load all / Stop is manual
     // retry/stop. Closing the panel never stops it.
-    var loadAllRunning by 
+    var loadAllRunning by remember {
         mutableStateOf(false)
-
+    }
     // Identity the auto fill already started for,
     // and the identity the viewer (or a 429)
     // stopped: auto never restarts either until
     // the episode/source/server identity changes.
-    var detailsAutoKey by 
+    var detailsAutoKey by remember {
         mutableStateOf<String?>(null)
-
-    var detailsStoppedKey by 
+    }
+    var detailsStoppedKey by remember {
         mutableStateOf<String?>(null)
-
-    // Re-arm tick: a failed pending /
+    }
+    // Re-arm tick (gate P1-4): a failed pending /
     // stated tap cancelled the fill for its own
     // extraction; bumping this re-fires the auto
     // effect below so the fill resumes behind the
     // still-playing stream instead of staying dead
     // until an identity change. A 429 never bumps.
-    var detailsAutoRearmTick by 
+    var detailsAutoRearmTick by remember {
         mutableStateOf(0)
-
-    // Low-buffer hysteresis hold: true
+    }
+    // Low-buffer hysteresis hold (1.23.37): true
     // while buffering / low buffer pauses NEW detail
     // launches; the preset resume bar clears it, or
     // the time fallback (20 s playing since first
     // frame, 5 s ahead) when that bar is unreachable.
     // Pausing never cancels the fill or its queue.
-    var detailsBufferPaused by 
+    var detailsBufferPaused by remember {
         mutableStateOf(false)
-
+    }
     // The viewer's buffer preset, read once like the
     // LoadControl built from it: its minBuffer is
     // the details resume bar (Light fills at 15 s
     // ahead, never waits for a fixed 30 s).
-    val detailsPresetMinBufferMs = 
+    val detailsPresetMinBufferMs = remember {
         PlaybackSettings.preset(context).minBufferMs
-
-    // Kills a CAS-retry wait when the
+    }
+    // Kills a CAS-retry wait (gate P1-4) when the
     // fill is stopped/left/switched meanwhile.
-    var loadAllRetryToken by 
+    var loadAllRetryToken by remember {
         mutableStateOf(0)
-
+    }
     // Stated-variant tap busy/generation (gate
     // P2): a double-tap on the same quality is a
     // no-op, a different quality supersedes, and
     // a superseded resolve never prepares.
-    var statedVariantBusy by 
+    var statedVariantBusy by remember {
         mutableStateOf<String?>(null)
-
-    var statedVariantGeneration by 
+    }
+    var statedVariantGeneration by remember {
         mutableStateOf(0)
-
-    // Honest failover record: every
+    }
+    // Honest failover record (1.23.30): every
     // same-source server / other source tried or
     // skipped, with its real reason, for the error
     // view and Diagnostics. Never a generic line.
-    var failoverAttempts by 
+    var failoverAttempts by remember {
         mutableStateOf<
             List<com.xanyme.app.data.Diagnostics
                 .FailoverAttempt>
         >(emptyList())
-
-    var loadAllJob by 
+    }
+    var loadAllJob by remember {
         mutableStateOf<Job?>(null)
-
-    // Core Load-all progress: plain counts
+    }
+    // Core Load-all progress (1.23.27): plain counts
     // for the panel row, plus a tick that lets the
     // frozen Quality snapshot refresh explicitly on
     // every progress note (and the final one, after
     // running flips off) without background churn.
-    var loadAllProgressLabel by 
+    var loadAllProgressLabel by remember {
         mutableStateOf("")
-
-    var loadAllTick by  mutableStateOf(0)
-
+    }
+    var loadAllTick by remember { mutableStateOf(0) }
     // Generation guard: a stopped run's late
     // progress note must never clobber a fresh
     // Load all started right after it.
-    var loadAllGeneration by 
+    var loadAllGeneration by remember {
         mutableStateOf(0)
-
+    }
     // Whose pending servers the Server tab shows
-    // : serving identity only arrives
+    // (1.23.20 root): serving identity only arrives
     // on a SUCCESSFUL load, so during loading and
     // after failure it is 0/blank and every pending
     // row/tap keyed on it was dead. The bridge now
@@ -2949,14 +2955,54 @@ internal class PlayerController(
     // with its pending set; adopt it only when it
     // published while this player lives (a stale set
     // from an earlier play is never guessed at).
-    val pendingPlayerOpenedAtMs = 
+    val pendingPlayerOpenedAtMs = remember {
         System.currentTimeMillis()
-
-    var pendingFlow: Map<String, List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>> = emptyMap()
-    var manualPendingIdentity: com.xanyme.app.data.ExtensionBridge.ManualPendingIdentity? = null
-    var pendingIdentityKey: String? = null
-    var pendingSourceId: Long = 0L
-    var pendingEpisodeUrl: String = ""
+    }
+    val pendingFlow by ExtensionBridge
+        .pendingServersFlow.collectAsState()
+    val manualPendingIdentity by ExtensionBridge
+        .manualPendingIdentity.collectAsState()
+    val pendingIdentityKey =
+        com.xanyme.app.data.StreamWalkPolicy
+            .pendingIdentityKey(
+                pendingKeys = pendingFlow.keys,
+                servingKey =
+                    "$servingSourceId|$servingEpisodeUrl",
+                identityEpisodeUrl = identityEpisodeUrl,
+                latestManualKey = manualPendingIdentity
+                    ?.takeIf {
+                        it.atMs >=
+                            pendingPlayerOpenedAtMs - 1_000L
+                    }?.key,
+                preferLatestManual = loading ||
+                    sourceSwitching || loadError != null ||
+                    videos.isEmpty()
+            )
+    val pendingIdentityKeyNow by
+        rememberUpdatedState(pendingIdentityKey)
+    val pendingSourceId = pendingIdentityKey
+        ?.substringBefore('|')?.toLongOrNull() ?: 0L
+    val pendingEpisodeUrl = pendingIdentityKey
+        ?.substringAfter('|', "") ?: ""
+    // Rows follow the identity live: the walk
+    // publishing/answering/failing servers updates
+    // Quality during loading, unioned by slotId.
+    LaunchedEffect(pendingIdentityKey, pendingFlow) {
+        val key = pendingIdentityKey ?: return@LaunchedEffect
+        val sid = key.substringBefore('|')
+            .toLongOrNull() ?: return@LaunchedEffect
+        val epUrl = key.substringAfter('|', "")
+        if (sid == 0L || epUrl.isBlank()) {
+            return@LaunchedEffect
+        }
+        val rows = pendingFlow[key]
+            ?: ExtensionBridge.pendingServerRows(
+                sid, epUrl
+            )
+        pendingServerRows = unionPendingRows(
+            sid, epUrl, rows
+        )
+    }
     // Stop the details fill (leave / switch /
     // Stop row): cancel the bridge job for both
     // identities. Panel close never calls this.
@@ -2991,7 +3037,7 @@ internal class PlayerController(
         }
     }
     // A failed hand tap (pending/stated) re-arms
-    // the auto fill it cancelled: the
+    // the auto fill it cancelled (gate P1-4): the
     // tick re-fires the auto effect, which still
     // honours first-frame / Stop / 429 holds.
     fun rearmDetailsAutoFill() {
@@ -3010,14 +3056,14 @@ internal class PlayerController(
             pendingPickBusy = null
         }
     }
-    // Details fill start: auto after the
+    // Details fill start (1.23.30): auto after the
     // first frame, or the Load all row as manual
     // retry. Same bridge road either way; answers
     // publish live through lateArrivals and the
     // frozen Quality snapshot appends on progress
     // ticks (scroll-idle gated in the panel).
     fun startLoadAllServers(auto: Boolean = false) {
-        if (loadAllRunning || args.localMode) return
+        if (loadAllRunning || localMode) return
         val sid = if (auto) {
             servingSourceId
         } else {
@@ -3061,12 +3107,12 @@ internal class PlayerController(
         // previous fill still unwinding its CAS
         // after a cancel) waits and retries instead
         // of burning detailsAutoKey and never
-        // filling again. Bounded ~6 s;
+        // filling again (gate P1-4). Bounded ~6 s;
         // a stop/switch/leave kills the wait via
         // loadAllRetryToken, a newer start via
         // generation. Auto excludes already-failed
         // servers; manual Load all includes them
-        // as the retry.
+        // as the retry (gate P1-3).
         fun attemptLoadAll(attempt: Int) {
             if (generation != loadAllGeneration ||
                 retryToken != loadAllRetryToken
@@ -3158,7 +3204,7 @@ internal class PlayerController(
                     }
                 }
             },
-                mediaId = args.mediaId,
+                mediaId = mediaId,
                 includeFailedServers = !auto,
                 // Origin truth (review blocker): a
                 // manual Load all is a viewer road, so
@@ -3232,7 +3278,72 @@ internal class PlayerController(
         }
         attemptLoadAll(0)
     }
-    // Source generation token: EVERY resolve road
+    // Auto details fill (1.23.30): after the first
+    // frame only, so it never slows playback
+    // start; continues while playing even with
+    // the panel closed; cancelled on leave /
+    // episode / source / server switch by the
+    // roads that own those switches.
+    LaunchedEffect(
+        firstFrameRendered, servingSourceId,
+        servingEpisodeUrl, videos.isNotEmpty(),
+        loading, buffering, detailsBufferPaused,
+        bufferedMs, positionMs, durationMs,
+        // Failed-tap re-arm (gate P1-4): the tick
+        // re-fires this even when first frame /
+        // identity never changed.
+        detailsAutoRearmTick
+    ) {
+        if (firstFrameRendered && !loading &&
+            !buffering && !detailsBufferPaused &&
+            videos.isNotEmpty() &&
+            detailsFillDueLocal(
+                (bufferedMs - positionMs)
+                    .coerceAtLeast(0L),
+                positionMs, durationMs,
+                detailsPresetMinBufferMs,
+                detailsPlayingMs)
+        ) {
+            startLoadAllServers(auto = true)
+        }
+    }
+    // Buffering / low buffer pauses NEW details
+    // launches (1.23.30, hysteresis 1.23.37):
+    // in-flight slots finish, the queue survives —
+    // a rebuffer PAUSES the fill, never cancels it
+    // (cancelling threw away every queued slot and
+    // the fill restarted from zero, or never, behind
+    // a struggling stream). Resume waits for the
+    // preset bar, not the first recovered frame.
+    LaunchedEffect(
+        buffering, bufferedMs, positionMs,
+        durationMs, servingSourceId,
+        servingEpisodeUrl
+    ) {
+        val paused = detailsPausedForBuffer(
+            buffering = buffering,
+            bufferedAheadMs = (bufferedMs - positionMs)
+                .coerceAtLeast(0L),
+            positionMs = positionMs,
+            durationMs = durationMs,
+            presetMinBufferMs =
+                detailsPresetMinBufferMs,
+            currentlyPaused = detailsBufferPaused,
+            playingSinceFirstFrameMs = detailsPlayingMs
+        )
+        if (paused != detailsBufferPaused) {
+            detailsBufferPaused = paused
+        }
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            ExtensionBridge.setDetailsPaused(
+                servingSourceId, servingEpisodeUrl,
+                paused
+            )
+        }
+    }
+    // Source generation token (row 193): EVERY resolve road
     // — Stage 2 first load, automatic cross-source failover,
     // manual Source pick — captures ++generation when it
     // starts and applies its result only while it is still
@@ -3241,16 +3352,14 @@ internal class PlayerController(
     // the older resolve landing later is dropped (its proxy
     // claim released), never overwriting the viewer's pick,
     // its loading/switching flags, or its error state.
-    var sourceGeneration by  mutableStateOf(0)
-
+    var sourceGeneration by remember { mutableStateOf(0) }
     // The generation whose resolve road is actually running
     // (0 = none). A generation bump with no road behind it —
     // re-picking the playing source to cancel a switch — or
     // a newer road that already finished must not leave
     // loading/sourceSwitching stranded true with nobody
-    // left to clear them.
-    var currentResolveGeneration by  mutableStateOf(0)
-
+    // left to clear them (reviewer P1).
+    var currentResolveGeneration by remember { mutableStateOf(0) }
     fun finishResolve(generation: Int) {
         if (currentResolveGeneration == generation) {
             currentResolveGeneration = 0
@@ -3268,7 +3377,7 @@ internal class PlayerController(
         currentResolveGeneration = 0
         sourceSwitching = false
         loading = false
-        if (videos.isEmpty() && !args.localMode &&
+        if (videos.isEmpty() && !localMode &&
             loadError == null && streamError == null
         ) {
             retryTick++
@@ -3277,7 +3386,7 @@ internal class PlayerController(
     // The current road died by cancellation while this
     // screen's scope is still alive (a loader throwing
     // CancellationException of its own): same settle, but
-    // this road WAS the user, so clear unconditionally.
+    // this road WAS the owner, so clear unconditionally.
     fun settleCancelledResolve(generation: Int) {
         if (generation != sourceGeneration) {
             settleSupersededResolve()
@@ -3286,47 +3395,46 @@ internal class PlayerController(
         finishResolve(generation)
         sourceSwitching = false
         loading = false
-        if (videos.isEmpty() && !args.localMode &&
+        if (videos.isEmpty() && !localMode &&
             loadError == null && streamError == null
         ) {
             retryTick++
         }
     }
     // TV episodes panel + volume + the seek skip amount
-    var episodesOpen by  mutableStateOf(false)
-
-    var episodeRange by  mutableStateOf(0)
-
-    // ONE volume 0-200%, remembered globally
+    // (1.17.1: MegaSkip's replacement — see PlayerPrefs).
+    var episodesOpen by remember { mutableStateOf(false) }
+    var episodeRange by remember { mutableStateOf(0) }
+    // ONE volume 0-200% (1.23.22), remembered globally
     // in the existing prefs, default 100%. Two legs,
     // matching the panel's percent control: volumeLevel
     // is the player leg (0f..1f, the whole volume at or
     // below 100%) and boostMb the LoudnessEnhancer gain
     // leg above it (see unifiedVolumeFraction). A legacy
     // boost past +6 dB caps at the 200% ceiling.
-    var volumeLevel by 
+    var volumeLevel by remember {
         mutableStateOf(
             prefs.getFloat(PlayerPrefs.KEY_VOLUME, 1f)
                 .coerceIn(0f, 1f)
         )
-
-    var skipAmountSec by 
+    }
+    var skipAmountSec by remember {
         mutableStateOf(PlayerPrefs.skipAmountSec(prefs))
-
+    }
     // Patch F3/F4/F5 steps, each its own row: phone
     // double-tap seconds, TV Left/Right seconds, and
     // the time display. Centre skip buttons keep
     // skipAmountSec above.
-    var doubleTapSec by 
+    var doubleTapSec by remember {
         mutableStateOf(PlayerPrefs.doubleTapSec(prefs))
-
-    var tvSeekSec by 
+    }
+    var tvSeekSec by remember {
         mutableStateOf(PlayerPrefs.tvSeekSec(prefs))
-
-    var timeDisplay by 
+    }
+    var timeDisplay by remember {
         mutableStateOf(PlayerPrefs.timeDisplay(prefs))
-
-    // Option A rows' state. Each has a consumer below:
+    }
+    // 1.22.6 Option A rows' state. Each has a consumer below:
     // subDelayMs -> onCues delay; boostMb -> LoudnessEnhancer;
     // brightness -> window attribute; decoderSoftware -> player
     // rebuild; backgroundPlay -> lifecycle pause gate; locked ->
@@ -3335,21 +3443,21 @@ internal class PlayerController(
     // every episode unless Remember-for-series is on,
     // when this series' stored delay returns. The old
     // global delay no longer carries silently.
-    var subDelayRemember by 
+    var subDelayRemember by remember {
         mutableStateOf(
             prefs.getBoolean(
                 PlayerPrefs.KEY_SUB_DELAY_REMEMBER_SERIES, false
             )
         )
-
-    var subDelayMs by 
+    }
+    var subDelayMs by remember {
         mutableStateOf(
             if (prefs.getBoolean(
                     PlayerPrefs.KEY_SUB_DELAY_REMEMBER_SERIES,
                     false
                 )
             ) {
-                // Per series AND per donor:
+                // Per series AND per donor (1.23.27):
                 // borrowed cues timed for another
                 // encode keep their own offset; own
                 // files ride the series key. The link
@@ -3357,7 +3465,7 @@ internal class PlayerController(
                 // the donor reload effect below lands
                 // the donor value when playback starts.
                 PlayerPrefs.subtitleOffsetMs(
-                    prefs, args.mediaId,
+                    prefs, mediaId,
                     videos.getOrNull(currentIndex)
                         ?.borrowedSubtitlesFrom ?: ""
                 )
@@ -3365,21 +3473,51 @@ internal class PlayerController(
                 0
             }
         )
-
-    // Manual offset re-prepare job: one
+    }
+    // Manual offset re-prepare job (1.23.37): one
     // debounced same-link rebuild, newest pick wins.
-    var subOffsetReprepareJob by 
+    var subOffsetReprepareJob by remember {
         mutableStateOf<kotlinx.coroutines.Job?>(null)
-
+    }
     // Offset the current item was actually prepared
     // with (stamped in prepare): returning the picker
     // to this value needs no rebuild.
-    var subOffsetAppliedMs by 
+    var subOffsetAppliedMs by remember {
         mutableStateOf(subDelayMs)
-
-    var subOffsetDonorLabel: String = ""
+    }
+    // Donor reload (1.23.27): when the playing link
+    // or its subtitle donor changes and timing is
+    // remembered, load THAT donor's stored offset
+    // (series fallback inside subtitleOffsetMs) —
+    // one donor's fix never shifts another's cues.
+    // Remember off = the session value stands; a
+    // server switch never silently resets it. The
+    // applied stamp moves with the loaded value
+    // (review fix): the parser factory reads the
+    // live offset, so cues parsed from here ride
+    // the donor value, and a stale stamp made the
+    // manual re-prepare decision compare against
+    // the previous donor's offset.
+    val subOffsetDonorLabel =
+        videos.getOrNull(currentIndex)
+            ?.borrowedSubtitlesFrom ?: ""
+    val subOffsetLinkUrl =
+        videos.getOrNull(currentIndex)?.url ?: ""
+    LaunchedEffect(
+        currentIndex, subOffsetLinkUrl,
+        subOffsetDonorLabel, subDelayRemember
+    ) {
+        if (subDelayRemember &&
+            subOffsetLinkUrl.isNotBlank()
+        ) {
+            subDelayMs = PlayerPrefs.subtitleOffsetMs(
+                prefs, mediaId, subOffsetDonorLabel
+            )
+            subOffsetAppliedMs = subDelayMs
+        }
+    }
     // Earlier-than-voice primary subtitles
-    // : ExoPlayer never hands over future
+    // (1.23.27): ExoPlayer never hands over future
     // cues, so a negative offset renders the
     // SELECTED external/borrowed file's parsed cues
     // looked up ahead of the voice
@@ -3388,107 +3526,169 @@ internal class PlayerController(
     // no cues) keeps the honest fallback: onCues
     // presents on time and the viewer is told, in
     // onSubDelay / the fetch below — never faked.
-    var primaryEarlierCues by 
+    var primaryEarlierCues by remember {
         mutableStateOf<List<SecondaryCue>>(emptyList())
-
-    var primaryEarlierLoadedKey by 
+    }
+    var primaryEarlierLoadedKey by remember {
         mutableStateOf("")
-
-    var earlierLink: VideoLink? = null
-    var earlierSelectedExtIdx: Int? = null
-    var earlierFileEntry: Pair<String, String>? = null
-    var earlierEntry: Pair<String, String>? = null
-    var earlierFetchKey: String = ""
-    var primaryEarlierActive: Boolean = false
+    }
+    val earlierLink = videos.getOrNull(currentIndex)
+    val earlierSelectedExtIdx = playerTextTracks(tracks)
+        .firstOrNull { it.selected && it.external }
+        ?.format?.id?.removePrefix("external:")
+        ?.toIntOrNull()
+    // The selected file itself, sign aside: the
+    // timing pick reads this to tell the truth
+    // before the new offset recomposes.
+    val earlierFileEntry = if (
+        subPref != "off" &&
+        earlierLink != null &&
+        !earlierLink.hardSubbed &&
+        earlierLink.subType != "hard"
+    ) {
+        earlierSelectedExtIdx?.let { idx ->
+            earlierLink.subtitleUrls.getOrNull(idx)
+        }
+    } else {
+        null
+    }
+    val earlierEntry = if (subDelayMs < 0) {
+        earlierFileEntry
+    } else {
+        null
+    }
+    val earlierFetchKey = if (
+        earlierLink != null && earlierEntry != null
+    ) {
+        earlierLink.url + "|" + earlierSelectedExtIdx +
+            "|" + earlierEntry.second
+    } else {
+        ""
+    }
+    LaunchedEffect(earlierFetchKey) {
+        if (earlierFetchKey.isBlank()) {
+            primaryEarlierCues = emptyList()
+            primaryEarlierLoadedKey = ""
+            return@LaunchedEffect
+        }
+        val link = earlierLink
+            ?: return@LaunchedEffect
+        val entry = earlierEntry
+            ?: return@LaunchedEffect
+        val cues = withContext(Dispatchers.IO) {
+            fetchSecondarySubtitleCues(
+                entry.second, subtitleHeadersFor(link)
+            )
+        }
+        primaryEarlierCues = cues
+        primaryEarlierLoadedKey = earlierFetchKey
+        if (cues.isEmpty()) {
+            playerNote = "Earlier timing couldn't " +
+                "read this subtitle file — subtitles " +
+                "stay on time"
+        }
+    }
+    val primaryEarlierActive = subDelayMs < 0 &&
+        earlierFetchKey.isNotBlank() &&
+        primaryEarlierLoadedKey == earlierFetchKey &&
+        primaryEarlierCues.isNotEmpty()
     // Gain leg of the one volume: 0 at or below 100%,
     // +600 mB (+6 dB) at 200%. The panel's percent
     // control writes it through onBoost, the swipe
     // through applyUnifiedVolume — never a second ladder.
-    var boostMb by 
+    var boostMb by remember {
         mutableStateOf(
             prefs.getInt(PlayerPrefs.KEY_VOLUME_BOOST_MB, 0)
                 .coerceIn(0, 600)
         )
-
-    var statsHud by 
+    }
+    var statsHud by remember {
         mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_STATS_HUD, false))
-
-    var droppedFramesCount by  mutableStateOf(0)
-
-    var activeVideoDecoder by  mutableStateOf<String?>(null)
-
-    var brightness by 
+    }
+    var droppedFramesCount by remember { mutableStateOf(0) }
+    var activeVideoDecoder by remember { mutableStateOf<String?>(null) }
+    var brightness by remember {
         mutableStateOf(prefs.getInt(PlayerPrefs.KEY_BRIGHTNESS, -1))
-
-    var decoderSoftware by 
+    }
+    var decoderSoftware by remember {
         mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_DECODER_SOFTWARE, false))
-
-    var backgroundPlay by 
+    }
+    var backgroundPlay by remember {
         mutableStateOf(prefs.getBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, true))
-
+    }
     // Patch C touch gestures (phone only): swipe
     // brightness/volume on by default, seek-swipe off
-    // by default (locked); player settings panel
+    // by default (owner locked); player settings panel
     // toggles write these same keys.
-    var swipeBrightness by 
+    var swipeBrightness by remember {
         mutableStateOf(
             prefs.getBoolean(
                 PlayerPrefs.KEY_SWIPE_BRIGHTNESS,
                 PlayerPrefs.SWIPE_BRIGHTNESS_DEFAULT
             )
         )
-
-    var swipeVolume by 
+    }
+    var swipeVolume by remember {
         mutableStateOf(
             prefs.getBoolean(
                 PlayerPrefs.KEY_SWIPE_VOLUME,
                 PlayerPrefs.SWIPE_VOLUME_DEFAULT
             )
         )
-
-    var seekSwipe by 
+    }
+    var seekSwipe by remember {
         mutableStateOf(
             prefs.getBoolean(
                 PlayerPrefs.KEY_SEEK_SWIPE,
                 PlayerPrefs.SEEK_SWIPE_DEFAULT
             )
         )
-
-    var screenLocked by  mutableStateOf(false)
-
-    // TV pill-row focus: Back from either pill row
+    }
+    var screenLocked by remember { mutableStateOf(false) }
+    // TV pill-row focus (1.22.9): Back from either pill row
     // returns to the seek bar instead of leaving the player
-    // ; Back on the seek bar itself exits.
-    var tvPillFocused by  mutableStateOf(false)
-
-    // The source key ACTUALLY playing:
+    // (row 82 check); Back on the seek bar itself exits.
+    var tvPillFocused by remember { mutableStateOf(false) }
+    // The source key ACTUALLY playing (1.22.6 root-cause fix):
     // the caller's activeSourceKey never updated after a switch,
     // so switching BACK to the first source compared equal and
     // silently did nothing. Local truth, updated on success.
-    var activeSourceKeyState by  mutableStateOf(args.activeSourceKey)
+    var activeSourceKeyState by remember { mutableStateOf(activeSourceKey) }
+    var lastCallerSourceKey by remember { mutableStateOf(activeSourceKey) }
+    LaunchedEffect(activeSourceKey) {
+        // Adopt a caller-side change (failover landed, or this
+        // core was reused for another episode/source); a switch
+        // made here updates both sides to the same key, so this
+        // never fights the local truth.
+        if (activeSourceKey != lastCallerSourceKey) {
+            lastCallerSourceKey = activeSourceKey
+            if (activeSourceKey != null) {
+                activeSourceKeyState = activeSourceKey
+            }
+        } else if (activeSourceKeyState == null) {
+            activeSourceKeyState = activeSourceKey
+        }
+    }
 
-    var lastCallerSourceKey by  mutableStateOf(args.activeSourceKey)
-
-
-    // Late subtitle donor re-attach:
+    // Late subtitle donor re-attach (1.23.16, row 633):
     // when a drain arrival lets the PLAYING link borrow
     // soft subtitle files it did not have, this key
-    // changes and the effect after prepare re-attaches
+    // changes and the effect after prepare() re-attaches
     // them at the same position/play state — the episode
     // never restarts and the place never moves.
-    var subtitleReattachKey by 
+    var subtitleReattachKey by remember {
         mutableStateOf("")
-
+    }
     /** This show's manual intent says subtitles Off. It
-     * outranks the global subtitle preference (which a
-     * pick on another show may have turned back on —
-     * source-only plays have no per-show subPref store):
-     * apply/sniff/heal/external all honour it, and a
-     * manual subtitle pick in this player updates the
-     * intent first, so turning subtitles on still works.
-     * Declared here, above its first uses (the donor
-     * check and the late-arrival merge): a local fun
-     * is only visible after its declaration. */
+     *  outranks the global subtitle preference (which a
+     *  pick on another show may have turned back on —
+     *  source-only plays have no per-show subPref store):
+     *  apply/sniff/heal/external all honour it, and a
+     *  manual subtitle pick in this player updates the
+     *  intent first, so turning subtitles on still works.
+     *  Declared here, above its first uses (the donor
+     *  check and the late-arrival merge): a local fun
+     *  is only visible after its declaration. */
     fun subtitleIntentOff(): Boolean =
         playbackIntent?.subtitleMode == "off"
     fun provenNoTextUrls(): Set<String> {
@@ -3499,7 +3699,7 @@ internal class PlayerController(
         ) {
             return emptySet()
         }
-        val key = "${args.mediaId}:${args.episodeNumber}|${link.url}#$currentIndex"
+        val key = "$mediaId:$episodeNumber|${link.url}#$currentIndex"
         val ready = tracks?.groups?.isNotEmpty() == true ||
             tracksSettledLinkKey == key
         if (!ready) return emptySet()
@@ -3523,7 +3723,7 @@ internal class PlayerController(
             .map { it.first.lowercase() + "=" + it.second }
             .sorted().joinToString(",")
 
-    // Live Quality merge: hosters that were
+    // Live Quality merge (reviewer P1): hosters that were
     // still resolving at first success — lazy servers
     // above all, an all-lazy Dub included — are fetched
     // behind playback by the bridge and published here.
@@ -3533,30 +3733,216 @@ internal class PlayerController(
     // without a re-resolve. Replayed arrivals from before
     // this screen opened are refused by time; duplicates
     // by URL+title+track signature.
-    val playerOpenedAtMs =  System.currentTimeMillis()
-
+    val playerOpenedAtMs = remember { System.currentTimeMillis() }
+    LaunchedEffect(Unit) {
+        var lastSeq = 0L
+        ExtensionBridge.lateArrivals.collect { arrival ->
+            if (arrival.seq <= lastSeq) return@collect
+            lastSeq = arrival.seq
+            if (arrival.atMs < playerOpenedAtMs - 1_000L) {
+                return@collect
+            }
+            // Arrival a breath before Stage 2 applies the
+            // link set: wait briefly for the serving
+            // identity instead of dropping it live (the
+            // parked copy still merges on a re-resolve).
+            var waits = 0
+            while ((loading || videos.isEmpty()) && waits < 5) {
+                kotlinx.coroutines.delay(2_000L)
+                waits++
+            }
+            if (localMode) {
+                return@collect
+            }
+            // Nothing playing yet is NOT a reason to
+            // drop an arrival (vanish fix): failed /
+            // pending servers must still be named and
+            // tappable in the Server tab. Identity is
+            // the pending identity (known during
+            // loading/failure), not only the serving
+            // identity (known only after success).
+            // Only the live-merge into a playing link
+            // set waits for videos below.
+            val arrivalKey =
+                "${arrival.sourceId}|${arrival.episodeUrl}"
+            val servingKey =
+                "$servingSourceId|$servingEpisodeUrl"
+            if (arrivalKey != servingKey &&
+                arrivalKey != pendingIdentityKeyNow
+            ) {
+                return@collect
+            }
+            if (arrival.videos.isNotEmpty() &&
+                videos.isNotEmpty() && !loading
+            ) {
+                val baseUrl = (LoadedExtensions.byId(arrival.sourceId)
+                    as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)
+                    ?.baseUrl
+                val incoming = arrival.videos.toLinks(
+                    baseUrl,
+                    PlaybackSettings.preferredSubType(context),
+                    // Typed hoster identity (1.23.18):
+                    // never discard which server (and
+                    // stated language) arrived.
+                    hoster = arrival.identity
+                ).links
+                // Same URL+quality returning with more
+                // track evidence merges in place — never
+                // a duplicate Quality row (stable identity
+                // excludes subtitle/audio evidence).
+                val (mergedRaw, freshIndices) =
+                    mergeIncomingLinks(videos, incoming)
+                // Drain origin stamped on the genuinely
+                // fresh rows, so first frame can name
+                // it honestly in Diagnostics.
+                val mergedLinks = mergedRaw.mapIndexed {
+                    i, link ->
+                    if (i in freshIndices &&
+                        !link.fromDrain
+                    ) {
+                        link.copy(fromDrain = true)
+                    } else {
+                        link
+                    }
+                }
+                val fresh = freshIndices.map {
+                    mergedLinks[it]
+                }
+                val evidenceChanged = mergedLinks != videos
+                if (fresh.isNotEmpty() || evidenceChanged) {
+                    val playingBefore = videos
+                        .getOrNull(currentIndex)
+                    val beforeSignature =
+                        subtitleSignature(playingBefore)
+                    val union = borrowSiblingSubtitles(
+                        mergedLinks, provenNoTextUrls()
+                    )
+                    videos = union
+                    val playingAfter = union
+                        .getOrNull(currentIndex)
+                    if (playingAfter != null &&
+                        playingAfter.url ==
+                        playingBefore?.url &&
+                        subtitleSignature(playingAfter) !=
+                        beforeSignature &&
+                        playingAfter.subtitleUrls.isNotEmpty() &&
+                        // Subtitle Off / hard: files ride
+                        // the link, no rebuild now.
+                        subPref != "off" &&
+                        !subtitleIntentOff() &&
+                        !playingAfter.hardSubbed &&
+                        playingAfter.subType != "hard"
+                    ) {
+                        subtitleReattachKey =
+                            playingAfter.url + "|" +
+                                subtitleSignature(playingAfter)
+                    }
+                    // This hoster answered: its own dropped
+                    // row leaves the Quality header — only
+                    // that row. Same-named language servers
+                    // (AniDB Japanese / English) keep theirs:
+                    // removal matches name AND plain label,
+                    // never the raw name alone.
+                    currentDroppedHosters =
+                        ExtensionBridge.droppedAfterArrivalSuccess(
+                            currentDroppedHosters,
+                            arrival.hosterName,
+                            arrival.displayName
+                        )
+                    // No toast for late servers (owner,
+                    // 1.22.27): they are in the Quality
+                    // panel when the viewer opens it.
+                }
+            }
+            if (arrival.dropped.isNotEmpty() &&
+                arrival.videos.isEmpty()
+            ) {
+                // Dedup by name + label (language) +
+                // reason/detail, never raw name alone:
+                // the second same-named language server's
+                // dropped row must be shown, not refused
+                // as a repeat of the first.
+                currentDroppedHosters =
+                    ExtensionBridge.mergeLateDropped(
+                        currentDroppedHosters, arrival.dropped
+                    )
+            }
+            // During the details fill every arrival
+            // ticks the frozen snapshot refresh
+            // (scroll-idle gated in the panel).
+            if (loadAllRunning) loadAllTick++
+            // Every arrival refreshes the union of
+            // pickable (pending + failed) servers.
+            pendingServerRows = unionPendingRows(
+                arrival.sourceId, arrival.episodeUrl,
+                ExtensionBridge.pendingServerRows(
+                    arrival.sourceId, arrival.episodeUrl
+                )
+            )
+        }
+    }
+    // Pending-server rows refresh: panel open, drain
+    // arrivals (videos/dropped change) and pick
+    // completion all re-read the bridge's pending set.
+    LaunchedEffect(
+        settingsOpen, settingsSection, sheetDoor,
+        servingSourceId, servingEpisodeUrl,
+        videos.size, currentDroppedHosters, pendingPickBusy
+    ) {
+        if (servingSourceId != 0L &&
+            servingEpisodeUrl.isNotBlank()
+        ) {
+            pendingServerRows = unionPendingRows(
+                servingSourceId, servingEpisodeUrl,
+                ExtensionBridge.pendingServerRows(
+                    servingSourceId, servingEpisodeUrl
+                )
+            )
+        }
+    }
+    // Quality-on-open (serial lazy extraction): the resolve
+    // extracted only the first answering server; the rest
+    // wait pending in the bridge. Opening Quality is the
+    // ask — extract them one by one behind the panel and
+    // merge each live through lateArrivals above. No-op
+    // when nothing is pending or a drain already runs.
+    // A fresh open starts on the door that was asked
+    // for; tab taps then move sheetDoor (gate P1-4).
+    LaunchedEffect(settingsOpen, settingsSection) {
+        sheetDoor = settingsSection
+    }
     // Opening Quality loads nothing by itself:
     // details fill auto-starts after the first
-    // frame, bounded and pausable.
+    // frame (1.23.30), bounded and pausable.
     // Quality open: zero extra HTTP; stated variants + Media3 tracks only.
     // FILLER badge for the TV top scrim (spec §3.7): the verified
     // FillerGuide set for this show, when AniList identity exists.
-    var isFillerEpisode by  mutableStateOf(false)
-
-    // Resume choice: when this episode has a real saved
+    var isFillerEpisode by remember { mutableStateOf(false) }
+    LaunchedEffect(mediaId, episodeNumber) {
+        isFillerEpisode = false
+        val mid = mediaId ?: return@LaunchedEffect
+        if (mid <= 0) return@LaunchedEffect
+        val media = try {
+            AniListApi.mediaById(mid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        } ?: return@LaunchedEffect
+        val fillers = com.xanyme.app.data.FillerGuide.load(context, media)
+        isFillerEpisode = episodeNumber in fillers
+    }
+    // Resume choice (1.1.1): when this episode has a real saved
     // position, playback waits behind two big choices — Resume from
     // mm:ss / Start over — instead of silently seeking. [startAtMs]
     // stays null until the viewer has decided (or there is nothing
     // worth asking about).
-    var resumePrompt by  mutableStateOf<WatchProgress?>(null)
-
-    var startAtMs by  mutableStateOf<Long?>(null)
-
-    val isTv =  context.isTv()
-
+    var resumePrompt by remember { mutableStateOf<WatchProgress?>(null) }
+    var startAtMs by remember { mutableStateOf<Long?>(null) }
+    val isTv = remember { context.isTv() }
 
     /**
-     * The ONE type truth: every surface that
+     * The ONE type truth (reviewer P1): every surface that
      * names the playing server's type — settings panel,
      * player note, Diagnostics — reads the effective type
      * from here, never the raw parsed [VideoLink.subType]
@@ -3570,6 +3956,7 @@ internal class PlayerController(
      * derives it: a merged separate dub file must not
      * "prove" Dub for a soft-sub server. Local files have
      * no server type; callers keep their "local" token.
+     */
     fun effectiveTypeForLink(
         link: VideoLink,
         embeddedTracks: Tracks? = null,
@@ -3615,12 +4002,13 @@ internal class PlayerController(
     ): String = effectiveTypeForLink(link, currentTracks)
 
     /**
-     * True while the picture is covered: a
+     * True while the picture is covered (reviewer P1): a
      * panel (settings / sources / episodes), the lock,
      * PiP, loading (resolve or source switch), an error,
      * or the resume prompt. Subtitle notes earned under a
      * cover defer until it clears instead of firing and
      * consuming their once-key unseen.
+     */
     fun subtitleNotesBlocked(): Boolean =
         settingsOpen || sourcesOpen || episodesOpen ||
             screenLocked || inPip || loading ||
@@ -3637,9 +4025,9 @@ internal class PlayerController(
     }
 
     /** Persist this show's manual intent. Called ONLY from a
-     * manual Quality pick and from manual audio/subtitle
-     * picks updating an existing intent — never from
-     * failover, prefetch, or the starting server. */
+     *  manual Quality pick and from manual audio/subtitle
+     *  picks updating an existing intent — never from
+     *  failover, prefetch, or the starting server. */
     fun persistPlaybackIntent(intent: PlaybackIntent) {
         playbackIntent = intent
         prefs.edit()
@@ -3648,16 +4036,16 @@ internal class PlayerController(
     }
 
     /** Record proved/dead subtitle evidence for one server.
-     * Local downloads never write it (no server to credit). */
+     *  Local downloads never write it (no server to credit). */
     fun recordSubtitleProof(
         link: VideoLink,
         type: String,
         language: String,
         state: String
     ) {
-        if (args.localMode || language.isBlank()) return
+        if (localMode || language.isBlank()) return
         val key = subtitleProofKey(
-            activeSourceName ?: args.sourceName, link, type, language
+            activeSourceName ?: sourceName, link, type, language
         )
         val value = "$state:${System.currentTimeMillis()}"
         if (subtitleProofMemory[key]
@@ -3678,12 +4066,12 @@ internal class PlayerController(
     }
 
     /** This episode's links in playback order: the show's
-     * manual intent nearest-first, else the global
-     * preferred type (hard by default) + resolution. */
+     *  manual intent nearest-first, else the global
+     *  preferred type (hard by default) + resolution. */
     fun rankedLinks(
         links: List<VideoLink>,
         servingSourceName: String?,
-        // Unlock retry: rank the door's
+        // Unlock retry (reviewer P1): rank the door's
         // own side/language/quality first — a Dub door
         // must not land on a parked Sub link just
         // because the show intent says Sub.
@@ -3691,7 +4079,7 @@ internal class PlayerController(
         unlockLanguage: String = "",
         unlockResolution: Int? = null
     ): List<VideoLink> {
-        if (links.size <= 1 || args.localMode) return links
+        if (links.size <= 1 || localMode) return links
         val types = links.map { link ->
             effectiveTypeForLink(
                 link,
@@ -3709,7 +4097,7 @@ internal class PlayerController(
                 // last-played shape ranks (Patch A) —
                 // never persisted as an intent.
                 playbackIntent
-                    ?: lastPlayedAsIntent(args.lastPlayedIdentity)
+                    ?: lastPlayedAsIntent(lastPlayedIdentity)
             } else {
                 PlaybackIntent(
                     type = unlockType,
@@ -3733,7 +4121,7 @@ internal class PlayerController(
             subtitleProof = subtitleProofMemory,
             // Explicit pref only: blank means the
             // source's own default, never forced
-            // English (correction).
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
@@ -3766,7 +4154,7 @@ internal class PlayerController(
     }
 
     /** Nearest untried failover link in the current set.
-     * Failover reads the intent; it never writes it. */
+     *  Failover reads the intent; it never writes it. */
     fun nextFailoverIndex(): Int? {
         if (videos.isEmpty()) return null
         val types = videos.map { link ->
@@ -3776,7 +4164,7 @@ internal class PlayerController(
             links = videos,
             tried = triedLinkIndices,
             intent = playbackIntent
-                ?: lastPlayedAsIntent(args.lastPlayedIdentity),
+                ?: lastPlayedAsIntent(lastPlayedIdentity),
             preferredSubType =
                 PlaybackSettings.preferredSubType(context),
             sourceName = activeSourceName,
@@ -3784,7 +4172,7 @@ internal class PlayerController(
             subtitleProof = subtitleProofMemory,
             // Explicit pref only: blank means the
             // source's own default, never forced
-            // English (correction).
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
@@ -3802,6 +4190,7 @@ internal class PlayerController(
      * for the manual intent record AND the last-played
      * identity (Patch A) — the records stay separate,
      * the derivation must not diverge.
+     */
     fun currentAudioSubtitleChoice(
         link: VideoLink, type: String
     ): Triple<String, String, String> {
@@ -3873,8 +4262,9 @@ internal class PlayerController(
      * subtitle mode/language as they stand for that row
      * (call AFTER applyServerAudioIntent so a Dub row's dub
      * audio language is the one recorded). Off stays Off.
+     */
     fun recordManualQualityIntent(link: VideoLink, type: String) {
-        if (args.localMode) return
+        if (localMode) return
         val (audioLang, subMode, subLang) =
             currentAudioSubtitleChoice(link, type)
         // Merge over the existing intent: a Quality pick
@@ -3886,7 +4276,7 @@ internal class PlayerController(
                 existing = playbackIntent,
                 fresh = PlaybackIntent(
                     sourceName =
-                        activeSourceName ?: args.sourceName ?: "",
+                        activeSourceName ?: sourceName ?: "",
                     type = type,
                     // Language preserved (P2-1): "Abyss
                     // Hindi" is the stored identity, so
@@ -3916,13 +4306,14 @@ internal class PlayerController(
      * record nothing (no source to resume from). A link
      * set with no serving show URL records nothing rather
      * than a half-identity Resume cannot use.
+     */
     /** Queue a manual pick for after-success saving. */
     fun queueManualQualityIntent(link: VideoLink, type: String) {
         pendingManualIntent = link to type
     }
 
     fun recordLastPlayedOnFirstFrame() {
-        // After-success remembered choice:
+        // After-success remembered choice (1.23.18):
         // save the queued pick only if THIS link is the
         // one that just rendered; a failover winner
         // drops the failed pick unsaved.
@@ -3938,7 +4329,7 @@ internal class PlayerController(
                 )
             }
         }
-        if (args.localMode) return
+        if (localMode) return
         val link = videos.getOrNull(currentIndex) ?: return
         if (servingSourceId == 0L ||
             servingAnimeUrl.isBlank()
@@ -3951,16 +4342,16 @@ internal class PlayerController(
         LastPlayedStore.save(
             context,
             LastPlayedIdentity(
-                mediaId = args.mediaId?.takeIf { it > 0 } ?: 0,
+                mediaId = mediaId?.takeIf { it > 0 } ?: 0,
                 sourceId = servingSourceId,
                 sourcePkg = LoadedExtensions
                     .pkgOf(servingSourceId).orEmpty(),
                 sourceName = activeSourceName
-                    ?: args.sourceName ?: "",
+                    ?: sourceName ?: "",
                 animeUrl = servingAnimeUrl,
                 animeTitle = servingAnimeTitle,
                 episodeUrl = servingEpisodeUrl,
-                episodeNumber = args.episodeNumber,
+                episodeNumber = episodeNumber,
                 // Language preserved ("Abyss Hindi"), the
                 // same identity the intent stores.
                 serverName = intentServerName(link, type),
@@ -3979,14 +4370,14 @@ internal class PlayerController(
     }
 
     /** Manual audio pick updates an existing intent's audio
-     * field only. With no intent yet, the pick upserts the
-     * per-show audio memory instead (selectAudio writes
-     * showAudioKey, now keyed for source-only shows too) —
-     * no fabricated Quality intent, no ranking distortion.
-     * A blank/unnamed track never erases the recorded
-     * language (upsertIntentAudio). */
+     *  field only. With no intent yet, the pick upserts the
+     *  per-show audio memory instead (selectAudio writes
+     *  showAudioKey, now keyed for source-only shows too) —
+     *  no fabricated Quality intent, no ranking distortion.
+     *  A blank/unnamed track never erases the recorded
+     *  language (upsertIntentAudio). */
     fun updateIntentAudio(lang: String?) {
-        if (args.localMode) return
+        if (localMode) return
         val updated = upsertIntentAudio(playbackIntent, lang)
             ?: return
         if (updated != playbackIntent) {
@@ -3995,10 +4386,10 @@ internal class PlayerController(
     }
 
     /** Manual subtitle pick updates an existing intent's
-     * subtitle fields only; Off is recorded as Off. */
+     *  subtitle fields only; Off is recorded as Off. */
     fun updateIntentSubtitle(mode: String) {
         val intent = playbackIntent ?: return
-        if (args.localMode) return
+        if (localMode) return
         val (subMode, subLang) = when {
             mode == "off" -> "off" to ""
             mode.startsWith("track:") -> "track" to (
@@ -4022,51 +4413,223 @@ internal class PlayerController(
     }
 
     val sidePad = com.xanyme.app.ui.components.SafeMargins.margin(context, isTv)
-    var view: android.view.View? = null
-    val fullscreenToken =  Any()
-
-    // Settings-panel focus discipline:
+    // Full screen mechanism (1.12.0, phone only — TV never sees
+    // the button and this effect never fires there): entering
+    // asks the activity for sensor landscape and hides the
+    // system bars (a swipe brings them back briefly); exiting
+    // returns to natural PORTRAIT and shows the bars again.
+    // The button is the mechanism (owner's word): rotation
+    // alone was "very bad".
+    // Portrait-return fix: exiting used to restore
+    // UNSPECIFIED, which is not a return at all — with
+    // auto-rotate off or no sensor event the phone stayed
+    // landscape and the whole app was stranded sideways
+    // (see playerOrientation). Portrait is the return; the
+    // fullscreen button is the way back to landscape.
+    val view = LocalView.current
+    val fullscreenToken = remember { Any() }
+    LaunchedEffect(fullScreen) {
+        if (isTv) return@LaunchedEffect
+        PlayerFullscreenOwner.token = fullscreenToken
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        // 1.18.3 (owner regression): 1.18.2's plain SENSOR
+        // never turned the phone — held in portrait it stayed
+        // portrait, the video a strip over the poster art,
+        // and the toggle could not fix it (both states were
+        // portrait). Fullscreen IS sensor landscape (both
+        // landscape sides); entering again goes landscape
+        // again, every time.
+        playerOrientation(isTv, fullScreen)?.let {
+            activity.requestedOrientation = it
+        }
+        applyPlayerSystemBars(
+            activity, view,
+            hideBars = shouldHidePlayerSystemBars(
+                isTv, fullScreen, inPip
+            )
+        )
+    }
+    // Immersive return (owner photo): pausing, leaving to
+    // another app / the background and coming back left
+    // the Android status bar sitting over the fullscreen
+    // video with no way to rid it — the system restores
+    // the bars while another window owns the screen, and
+    // the effect above never re-runs because fullScreen
+    // never changed. So coming back re-applies immersive
+    // on BOTH return signals: lifecycle ON_RESUME and
+    // window-focus gain (either alone can land before the
+    // window is really the viewer's again). Phone-only
+    // and fullscreen-only through the one gate: TV, PiP
+    // and the non-fullscreen player are never touched,
+    // so nobody is trapped without bars. Keyed on
+    // fullScreen/inPip so the listeners always read the
+    // current gate; registering while already resumed
+    // also re-applies once (back from PiP included),
+    // which is the same idempotent hide.
+    DisposableEffect(fullScreen, inPip) {
+        val activity = if (
+            shouldHidePlayerSystemBars(isTv, fullScreen, inPip)
+        ) {
+            context.findActivity()
+        } else {
+            null
+        }
+        val lifecycleOwner =
+            activity as? androidx.activity.ComponentActivity
+        val observer =
+            androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event ==
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                    activity != null
+                ) {
+                    applyPlayerSystemBars(
+                        activity, view, hideBars = true
+                    )
+                }
+            }
+        val focusListener =
+            android.view.ViewTreeObserver
+                .OnWindowFocusChangeListener { hasFocus ->
+                    if (hasFocus && activity != null) {
+                        applyPlayerSystemBars(
+                            activity, view, hideBars = true
+                        )
+                    }
+                }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        if (activity != null) {
+            view.viewTreeObserver
+                .addOnWindowFocusChangeListener(focusListener)
+        }
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
+            if (view.viewTreeObserver.isAlive) {
+                view.viewTreeObserver
+                    .removeOnWindowFocusChangeListener(
+                        focusListener
+                    )
+            }
+        }
+    }
+    // Leaving the player must never strand the phone sideways
+    // (1.12.0): the OWNING core restores orientation + bars on
+    // dispose, whatever state it leaves in (1.18.3: the old
+    // fullScreen-only guard left a stale owner token behind
+    // after an exit-then-back). The restore is natural
+    // PORTRAIT, not the old UNSPECIFIED: unspecified left
+    // Details/Home landscape whenever auto-rotate was off or
+    // the sensor never fired (portrait-return fix).
+    // A non-owner (the next episode's core already took over)
+    // touches nothing, so next-episode stays fullscreen.
+    // Cache care stands down while any player core is
+    // alive (1.22.55 Patch 2): automatic cleaning must
+    // never run during playback, phone or TV. Counter
+    // in CacheCare, so next-episode core overlap (new
+    // core composed before old disposes) stays covered.
+    DisposableEffect(Unit) {
+        com.xanyme.app.data.CacheCare.enterPlayback()
+        onDispose {
+            com.xanyme.app.data.CacheCare.exitPlayback()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!isTv &&
+                PlayerFullscreenOwner.token === fullscreenToken
+            ) {
+                PlayerFullscreenOwner.token = null
+                val activity = context.findActivity()
+                if (activity != null) {
+                    playerOrientation(
+                        isTv, fullScreen = false
+                    )?.let { activity.requestedOrientation = it }
+                    WindowInsetsControllerCompat(activity.window, view)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
+    // Settings-panel focus discipline (1.2.0, hygiene item 1):
     // closing the panel returns focus to the gear that opened it.
-    val gearGate =  FocusGate()
-
-    // The root anchor's requester: the
+    val gearGate = remember { FocusGate() }
+    // The root anchor's requester (1.2.1 player-focus fix): the
     // player root is always composed and focusable, and focus is
     // parked on it whenever the controls hide, so the remote
     // always has a live node to start from. See PlayerRootBox.
-    val controlsAnchorGate =  FocusGate()
-
-    // : Back from the panel returns focus to the player
+    val controlsAnchorGate = remember { FocusGate() }
+    // 1.22.6: Back from the panel returns focus to the player
     // controls (the seek-bar claim effect below is the ONE
     // claimant on panel close; the old gear claim raced it).
-    // Next-episode card: when an episode ends
+    // Next-episode card (1.2.0, hygiene R1): when an episode ends
     // and a next one exists, the card counts down from 10 and then
-    // PLAYS it on its own (the the settled answer); any
+    // PLAYS it on its own (the owner's settled answer); any
     // keypress stops the countdown (the card stays as a plain
     // offer), Back dismisses the card, and Cancel is the first
     // focus stop while it counts. With autoplay off in Settings
     // (prefAutoplayNext) the card is born stopped: no countdown,
     // the same plain offer from the first frame.
-    var nextCardVisible by  mutableStateOf(false)
-
-    var nextCardStopped by  mutableStateOf(false)
-
-    var nextCountdown by  mutableStateOf(10)
-
-    val nextPlayGate =  FocusGate()
-
-    val nextCancelGate =  FocusGate()
-
-    var nextFired by  mutableStateOf(false)
-
-    var nextCardEffective: Boolean = false
-    // Back discipline (hygiene item 1; handler made
-    // unconditional in the repair round): EVERY Back press
+    var nextCardVisible by remember { mutableStateOf(false) }
+    var nextCardStopped by remember { mutableStateOf(false) }
+    var nextCountdown by remember { mutableStateOf(10) }
+    val nextPlayGate = remember { FocusGate() }
+    val nextCancelGate = remember { FocusGate() }
+    var nextFired by remember { mutableStateOf(false) }
+    // The card is hidden AND its countdown paused while
+    // settings/episodes/sources is open — one Next surface
+    // at a time, and no auto-play firing under a panel.
+    val nextCardEffective = nextCardVisible && !screenLocked && !inPip && !settingsOpen &&
+        !episodesOpen && !sourcesOpen
+    // 1.22.10 Up Next fix: countdown is deadline-based and
+    // fires ONCE. D-pad selection between Play/Cancel does
+    // NOT stop it (the old any-key stop + controls wake
+    // stole focus to the seek bar, stranding the card and
+    // killing autoplay when the viewer tried to select).
+    // Back/Cancel cancel; Play plays now.
+    // Countdown clock: exactly 10 s of card-effective
+    // time. Panel/lock/PiP pauses it (nextCardEffective
+    // false); the focus claim runs beside the clock,
+    // never awaited in front of it.
+    val nextEffectiveNow by rememberUpdatedState(nextCardEffective)
+    val nextVisibleNow by rememberUpdatedState(nextCardVisible)
+    val nextStoppedNow by rememberUpdatedState(nextCardStopped)
+    LaunchedEffect(nextCardVisible, nextCardStopped) {
+        if (!nextCardVisible || nextCardStopped) return@LaunchedEffect
+        nextFired = false
+        var remainingMs = 10_000L
+        var lastTick = android.os.SystemClock.uptimeMillis()
+        while (nextVisibleNow && !nextStoppedNow && remainingMs > 0L) {
+            kotlinx.coroutines.delay(100L)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (nextEffectiveNow) remainingMs -= (now - lastTick)
+            lastTick = now
+            nextCountdown =
+                ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L).toInt()
+        }
+        if (nextVisibleNow && !nextStoppedNow &&
+            remainingMs <= 0L && !nextFired
+        ) {
+            nextFired = true
+            nextCardVisible = false
+            playerNote = "Next episode"
+            onNext?.invoke()
+        }
+    }
+    // Focus guarantee: whenever the card becomes
+    // effective — first show AND after a panel closes
+    // over it — Play holds focus (fresh review: panel
+    // close used to claim the seek bar under the card).
+    LaunchedEffect(nextCardEffective) {
+        if (isTv && nextCardEffective) nextPlayGate.claim(2_000L)
+    }
+    // Back discipline (1.2.0, hygiene item 1; handler made
+    // unconditional in the 1.2.1 repair round): EVERY Back press
     // in the player routes through PlayerBackDiscipline — an open
     // overlay eats the press, and only with nothing open does
-    // Back leave the player. (Pre- there was no handler
+    // Back leave the player. (Pre-1.2.0 there was no handler
     // anywhere in the app, so Back over the settings panel closed
     // the whole player.)
-    // repair-round conviction (exiting took two
+    //
+    // 1.2.1 repair-round conviction (owner: exiting took two
     // Back presses): until now this handler was enabled only
     // while an overlay was open, so the nothing-open press fell
     // through to NavController's dispatcher callback — an
@@ -4085,7 +4648,7 @@ internal class PlayerController(
     // one place, so each state has exactly one catcher and the
     // modelled outcome — panel → close, card → dismiss, nothing
     // open → exit — is the only outcome a press can produce.
-    // Lock/unlock: declared ABOVE the BackHandler
+    // Lock/unlock (1.22.9): declared ABOVE the BackHandler
     // that calls unlockScreen — a local fun is not visible
     // before its declaration, so the handler below could not
     // compile against the later definition.
@@ -4103,16 +4666,39 @@ internal class PlayerController(
         controlsTick++
     }
 
+    // One Back ladder (1.22.12, rows 106-107), reached by
+    // THREE routes so no single swallowed path can strand
+    // the viewer: panel-local BackHandlers (registered
+    // last, win LIFO), the root preview key handler
+    // (before focused-node dispatch), and this core
+    // BackHandler (dispatcher, when focus is lost).
+    // Back NEVER touches panelActivityTick/controlsTick
+    // while a panel is open — a press meant to close must
+    // not extend the 15 s auto-close it is escaping.
+    // Leaving the player stops the details fill;
+    // closing a panel does not (1.23.30). Latest
+    // stop road (gate P2): pending identity is a
+    // per-recomposition value, so a Unit-keyed
+    // dispose capturing the first composition's
+    // stop cancelled the OLD identity and left
+    // the current fill running after leave.
+    val stopLoadAllNow by rememberUpdatedState(
+        ::stopLoadAllAndDrain
+    )
+    DisposableEffect(Unit) {
+        onDispose { stopLoadAllNow() }
+    }
+
     fun closePanelToControls() {
         // Details keep filling while playing with
-        // the panel closed.
+        // the panel closed (1.23.30).
         lastPanelCloseMs[0] = android.os.SystemClock.uptimeMillis()
         settingsOpen = false
         sourcesOpen = false
         episodesOpen = false
         controlsVisible = true
         controlsTick++
-        // : while loading/switching there is no seek
+        // Row 193: while loading/switching there is no seek
         // bar to claim — the loading Back/Source bar below
         // reclaims focus itself when the panel closes.
         if (!loading && !sourceSwitching) {
@@ -4135,7 +4721,7 @@ internal class PlayerController(
         if (resumePrompt != null) {
             // Explicit branch (was fall-through to EXIT):
             // same as the prompt's own visible Back door.
-            args.onBack()
+            onBack()
             return
         }
         // External-player dialogs carry their own BackHandlers
@@ -4194,20 +4780,22 @@ internal class PlayerController(
                     scope.launch { controlsAnchorGate.claim() }
                 }
             }
-            else -> args.onBack()
+            else -> onBack()
         }
     }
 
-    // The player. ran the renderers factory in
+    BackHandler { handlePlayerBack() }
+
+    // The player. 1.1.6 ran the renderers factory in
     // EXTENSION_RENDERER_MODE_ON so the bundled FFmpeg audio
     // decoder joined the audio renderer chain — but ON only uses
     // the extension renderer when NO platform renderer claims the
-    // codec. The the box check still had no sound on the
+    // codec. The owner's 1.1.7 box proof still had no sound on the
     // sources that play: on a cheap STB the platform decoder can
     // CLAIM AC-3 / E-AC-3 / DTS (it lists the codec) while its
     // actual output path is passthrough-only or unlicensed, which
     // yields exactly "video plays, silence" with the FFmpeg
-    // renderer never engaged. therefore runs
+    // renderer never engaged. 1.1.8 therefore runs
     // EXTENSION_RENDERER_MODE_PREFER: the FFmpeg software audio
     // renderer is tried FIRST for every audio track and the
     // platform decoder is only the fallback (decoder fallback
@@ -4217,9 +4805,9 @@ internal class PlayerController(
     // renderer, so video still uses the platform path. Volume
     // starts at the unified volume's player leg (below), so a
     // rebuilt player never inherits a stale level. The audio
-    // attributes give playback proper media focus (pre- there
+    // attributes give playback proper media focus (pre-1.1.6 there
     // was no focus handling at all).
-    // Player factory: first attempts always build with
+    // Player factory (1.15.0): first attempts always build with
     // the existing hardware factory above; the C-B7 self-healing
     // retry builds a SECOND instance through the same factory
     // shape plus a software-preferring codec selector (a built
@@ -4263,20 +4851,136 @@ internal class PlayerController(
             }
     }
 
-    var exoPlayer by  mutableStateOf(buildPlayer(softwareDecoders = decoderSoftware))
-
+    var exoPlayer by remember { mutableStateOf(buildPlayer(softwareDecoders = decoderSoftware)) }
     // The one player listener, kept so a decoder swap can move
-    // it to the rebuilt instance.
-    var playerListenerRef by 
+    // it to the rebuilt instance (1.22.6).
+    var playerListenerRef by remember {
         mutableStateOf<Player.Listener?>(null)
-
+    }
     // The PlayerView's subtitle view, captured for the subtitle
-    // timing consumer.
-    var subtitleViewRef by 
+    // timing consumer (1.22.6).
+    var subtitleViewRef by remember {
         mutableStateOf<androidx.media3.ui.SubtitleView?>(null)
+    }
 
-    var pipAction: (() -> Unit)? = null
-    // Unified volume consumer: ONE volume
+    // Picture in picture lifecycle (1.22.5 doubt-review):
+    // phone-only row (never on TV, even where a box declares
+    // the feature), panels closed + chrome hidden on enter,
+    // aspect from the actual video when known, and a plain
+    // line when the phone refuses. Mode changes arrive via
+    // MainActivity.onPictureInPictureModeChanged -> PipState.
+    LaunchedEffect(inPip) {
+        if (inPip) {
+            settingsOpen = false
+            sourcesOpen = false
+            episodesOpen = false
+            controlsVisible = false
+        } else {
+            // Back from PiP: controls up, panels stay closed.
+            controlsVisible = true
+        }
+    }
+    val pipContext = androidx.compose.ui.platform.LocalContext.current
+    val pipAction: (() -> Unit)? = if (
+        pipContext.isTv() ||
+        !pipContext.packageManager.hasSystemFeature(
+            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
+        )
+    ) {
+        null
+    } else {
+        {
+            val activity = pipContext as? android.app.Activity
+            // Close everything first so no panel/chrome is
+            // frozen into the small window.
+            settingsOpen = false
+            sourcesOpen = false
+            episodesOpen = false
+            controlsVisible = false
+            val videoSize = runCatching { exoPlayer.videoSize }.getOrNull()
+            val aspect = if (
+                videoSize != null && videoSize.width > 0 && videoSize.height > 0
+            ) {
+                // PiP accepts roughly 0.42..2.39; clamp.
+                val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat())
+                    .coerceIn(0.42f, 2.39f)
+                android.util.Rational((ratio * 1000).toInt(), 1000)
+            } else {
+                android.util.Rational(16, 9)
+            }
+            val entered = activity != null && runCatching {
+                activity.enterPictureInPictureMode(
+                    android.app.PictureInPictureParams.Builder()
+                        .setAspectRatio(aspect)
+                        .build()
+                )
+            }.getOrDefault(false)
+            if (!entered) {
+                controlsVisible = true
+                playerNote =
+                    "Picture in picture couldn't start on this phone."
+            }
+            Unit
+        }
+    }
+
+    // Brightness consumer (1.22.6): window attribute, restored
+    // to system when the player leaves. -1 = system brightness.
+    LaunchedEffect(brightness) {
+        val activity = context.findActivity() ?: return@LaunchedEffect
+        val attrs = activity.window.attributes
+        attrs.screenBrightness = if (brightness < 0) {
+            android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        } else {
+            brightness / 100f
+        }
+        activity.window.attributes = attrs
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val activity = context.findActivity()
+            if (activity != null) {
+                val attrs = activity.window.attributes
+                attrs.screenBrightness =
+                    android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                activity.window.attributes = attrs
+            }
+        }
+    }
+    // Keep-screen-on: while actually playing (or
+    // buffering toward play) the screen must not sleep
+    // mid-episode; paused, in PiP (the small window
+    // needs no wake lock on the main screen), or
+    // leaving the player clears it, so a paused player
+    // never holds the display awake. Buffering holds
+    // the flag only with play intent (reviewer P2):
+    // pausing mid-buffer keeps STATE_BUFFERING, and
+    // buffering alone held the screen awake paused.
+    DisposableEffect(isPlaying, buffering, playIntent, inPip) {
+        val activity = context.findActivity()
+        if (activity != null) {
+            if ((isPlaying || (buffering && playIntent)) &&
+                !inPip
+            ) {
+                activity.window.addFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_KEEP_SCREEN_ON
+                )
+            } else {
+                activity.window.clearFlags(
+                    android.view.WindowManager.LayoutParams
+                        .FLAG_KEEP_SCREEN_ON
+                )
+            }
+        }
+        onDispose {
+            context.findActivity()?.window?.clearFlags(
+                android.view.WindowManager.LayoutParams
+                    .FLAG_KEEP_SCREEN_ON
+            )
+        }
+    }
+    // Unified volume consumer (1.23.22): ONE volume
     // 0-200%. At or below 100% only player.volume moves;
     // above 100% the player stays full and a
     // LoudnessEnhancer on the player's audio session adds
@@ -4289,13 +4993,11 @@ internal class PlayerController(
     // the live effect instead of recreating it (a swipe
     // fires many), and a refusal is told to the viewer
     // once instead of failing silently.
-    val volumeEnhancerRef = 
+    val volumeEnhancerRef = remember {
         arrayOfNulls<android.media.audiofx.LoudnessEnhancer>(1)
-
-    val volumeEnhancerSession =  intArrayOf(0)
-
-    var volumeBoostFailed by  mutableStateOf(false)
-
+    }
+    val volumeEnhancerSession = remember { intArrayOf(0) }
+    var volumeBoostFailed by remember { mutableStateOf(false) }
     fun surfaceVolumeBoostFailure(error: Throwable) {
         Log.w("XanymePlayer", "Volume boost unavailable", error)
         if (!volumeBoostFailed) {
@@ -4441,7 +5143,7 @@ internal class PlayerController(
             var cur = am.getStreamVolume(
                 android.media.AudioManager.STREAM_MUSIC
             )
-            // Zero heal: phone stream 0
+            // Zero heal (1.23.31): phone stream 0
             // with a saved nonzero level restores
             // the saved level (min one step) instead
             // of opening silent at 0%.
@@ -4471,6 +5173,292 @@ internal class PlayerController(
             exoPlayer.volume = 1f
         }
     }
+    LaunchedEffect(Unit) { syncVolumeFromPhone(healZero = true) }
+    DisposableEffect(context) {
+        val observer = object :
+            android.database.ContentObserver(
+                android.os.Handler(
+                    android.os.Looper.getMainLooper()
+                )
+            ) {
+            override fun onChange(selfChange: Boolean) {
+                syncVolumeFromPhone()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                android.provider.Settings.System.CONTENT_URI,
+                true, observer
+            )
+        }
+        onDispose {
+            runCatching {
+                context.contentResolver
+                    .unregisterContentObserver(observer)
+            }
+        }
+    }
+    DisposableEffect(exoPlayer) {
+        // Capture THIS instance: on a decoder rebuild the
+        // dispose below must unhook the old player, not
+        // whichever instance the state holds by then.
+        val player = exoPlayer
+        val listener = object : Player.Listener {
+            override fun onAudioSessionIdChanged(
+                audioSessionId: Int
+            ) {
+                exoPlayer.volume = if (isFixedVolumeDevice()) {
+                    if (boostMb > 0) 1f else volumeLevel
+                } else 1f
+                attachVolumeBoost(audioSessionId)
+            }
+        }
+        player.addListener(listener)
+        // A rebuilt player may already carry a session;
+        // a fresh one reports 0 here and the listener
+        // above attaches when the real id lands.
+        attachVolumeBoost(player.audioSessionId)
+        onDispose {
+            player.removeListener(listener)
+            releaseVolumeEnhancer()
+        }
+    }
+    DisposableEffect(exoPlayer, statsHud) {
+        if (!statsHud) {
+            onDispose {}
+        } else {
+            val listener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
+                override fun onDroppedVideoFrames(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    droppedFrames: Int,
+                    elapsedMs: Long
+                ) {
+                    droppedFramesCount += droppedFrames
+                }
+
+                override fun onVideoDecoderInitialized(
+                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                    decoderName: String,
+                    initializedTimestampMs: Long,
+                    initializationDurationMs: Long
+                ) {
+                    activeVideoDecoder = decoderName
+                }
+            }
+            exoPlayer.addAnalyticsListener(listener)
+            onDispose { exoPlayer.removeAnalyticsListener(listener) }
+        }
+    }
+    // Background play consumer (1.22.6): ON (default, shipped
+    // behaviour) keeps audio going when the app leaves the
+    // screen; OFF pauses on stop. PiP never pauses.
+    DisposableEffect(backgroundPlay, inPip) {
+        val activity = context.findActivity()
+            as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP &&
+                    !backgroundPlay && !inPip
+                ) {
+                    exoPlayer.pause()
+                }
+            }
+            activity.lifecycle.addObserver(observer)
+            onDispose { activity.lifecycle.removeObserver(observer) }
+        }
+    }
+    // Sync flush on stop (1.23.16, row 639): leaving
+    // the player sends watched progress to both
+    // trackers from their own scopes — background play
+    // or not, PiP or not.
+    DisposableEffect(Unit) {
+        val activity = context.findActivity()
+            as? androidx.activity.ComponentActivity
+        if (activity == null) {
+            onDispose {}
+        } else {
+            val observer =
+                androidx.lifecycle.LifecycleEventObserver { _, event ->
+                    if (event ==
+                        androidx.lifecycle.Lifecycle.Event.ON_STOP
+                    ) {
+                        com.xanyme.app.data.AniListSync
+                            .flushPush(context)
+                        com.xanyme.app.data.MalSync
+                            .flushPush(context)
+                    }
+                }
+            activity.lifecycle.addObserver(observer)
+            onDispose {
+                activity.lifecycle.removeObserver(observer)
+            }
+        }
+    }
+    // Subtitle presentation consumer: Patch D's two-line
+    // cap on every cue, composed with the 1.22.6 timing
+    // delay (cues shown LATER by the chosen delay) so the
+    // delay can never bypass the cap. PlayerView's own
+    // cue listener runs first (added when the view takes
+    // the player, in the AndroidView factory/update during
+    // composition apply); this one is added from the effect
+    // after apply, runs after it, and re-presents the cues
+    // capped — immediately, or cleared-then-delayed when a
+    // delay is chosen. Earlier-than-voice (negative,
+    // 1.23.27) cannot ride this callback — the player
+    // never hands over future cues — so when the parsed
+    // selected-file road is active this listener
+    // suppresses onCues and presents the looked-ahead
+    // cue instead; embedded-only falls back to on-time
+    // presentation, told plainly, never faked as shifted.
+    // Ordinary cues pass through cappedSubtitleCues as the
+    // exact delivered objects; only a cue that would
+    // render past two lines is rebuilt.
+    DisposableEffect(
+        exoPlayer, subDelayMs, subSize,
+        primaryEarlierActive, primaryEarlierCues
+    ) {
+        val handler = android.os.Handler(
+            android.os.Looper.getMainLooper()
+        )
+        fun present(
+            cues: List<androidx.media3.common.text.Cue>
+        ) {
+            val view = subtitleViewRef ?: return
+            view.setCues(
+                cappedSubtitleCues(
+                    cues,
+                    view.width,
+                    view.height,
+                    view.paddingBottom,
+                    PlayerPrefs.subtitleTextSizeFraction(subSize)
+                )
+            )
+        }
+        fun presentEarlier() {
+            val text = secondaryCueAt(
+                primaryEarlierCues,
+                subtitleCueLookupPositionMs(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    subDelayMs
+                )
+            )
+            present(
+                if (text.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    listOf(
+                        androidx.media3.common.text.Cue
+                            .Builder().setText(text)
+                            .build()
+                    )
+                }
+            )
+        }
+        val listener = object : Player.Listener {
+            override fun onCues(
+                cueGroup: androidx.media3.common.text.CueGroup
+            ) {
+                val cues = cueGroup.cues
+                handler.removeCallbacksAndMessages(null)
+                if (primaryEarlierActive) {
+                    // Suppress the on-time group; the
+                    // parsed road owns the picture.
+                    presentEarlier()
+                } else {
+                    // Parser already shifted cues by the
+                    // signed offset; present as-is, no
+                    // second presentation delay.
+                    present(cues)
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        // A size/delay/player change while a cue is on
+        // screen re-presents it under the new rule at
+        // once, instead of waiting for the next cue group
+        // (the view may not exist yet on first composition
+        // — present() then simply does nothing and the
+        // listener owns every cue that follows). The
+        // earlier road presents its looked-ahead cue,
+        // never the on-time group.
+        if (primaryEarlierActive) {
+            presentEarlier()
+        } else if (exoPlayer.currentCues.cues.isNotEmpty()) {
+            present(exoPlayer.currentCues.cues)
+        }
+        onDispose {
+            handler.removeCallbacksAndMessages(null)
+            exoPlayer.removeListener(listener)
+            // Switching timing/size (or leaving) must not
+            // leave the view cleared until the next cue
+            // group: re-show the current cues, capped.
+            // Leaving the earlier road re-shows on-time;
+            // entering it must not flash the on-time
+            // group (the new effect presents earlier).
+            if (!primaryEarlierActive) {
+                runCatching {
+                    present(exoPlayer.currentCues.cues)
+                }
+            }
+        }
+    }
+    // Earlier road render loop (1.23.27): onCues only
+    // fires at on-time cue boundaries, so the
+    // looked-ahead cue needs its own clock — 200 ms
+    // off the live position (seek/pause included),
+    // presenting through the same capped SubtitleView
+    // road so style, size and place never change.
+    LaunchedEffect(
+        primaryEarlierActive, primaryEarlierCues,
+        subDelayMs, subSize
+    ) {
+        if (!primaryEarlierActive) {
+            return@LaunchedEffect
+        }
+        var lastText: String? = null
+        var first = true
+        while (true) {
+            val text = secondaryCueAt(
+                primaryEarlierCues,
+                subtitleCueLookupPositionMs(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    subDelayMs
+                )
+            )
+            if (first || text != lastText) {
+                first = false
+                lastText = text
+                val view = subtitleViewRef
+                if (view != null) {
+                    view.setCues(
+                        cappedSubtitleCues(
+                            if (text.isNullOrBlank()) {
+                                emptyList()
+                            } else {
+                                listOf(
+                                    androidx.media3.common
+                                        .text.Cue.Builder()
+                                        .setText(text)
+                                        .build()
+                                )
+                            },
+                            view.width, view.height,
+                            view.paddingBottom,
+                            PlayerPrefs
+                                .subtitleTextSizeFraction(
+                                    subSize
+                                )
+                        )
+                    )
+                }
+            }
+            delay(200L)
+        }
+    }
 
     // One speed-choice write path (Round 1): the global default
     // AND this show's own memory move together, so the next
@@ -4479,7 +5467,7 @@ internal class PlayerController(
     fun setSpeedChoice(newSpeed: Float) {
         speed = newSpeed
         exoPlayer.setPlaybackSpeed(newSpeed)
-        // Per-show memory only: the global KEY_SPEED is
+        // Per-show memory only (1.22.7): the global KEY_SPEED is
         // the Settings "Default playback speed" — a speed picked
         // for one show must not rewrite every show's default.
         // Source-only plays (no show key) write the global.
@@ -4490,7 +5478,7 @@ internal class PlayerController(
         }
     }
 
-    // Player essentials: the visible
+    // Player essentials (1.22.9, rows 81-82): the visible
     // controls' actions, each reusing the existing consumer —
     // speed rides setSpeedChoice (per-show memory included),
     // fit rides resizePref + its persisted key; lock/unlock
@@ -4508,18 +5496,43 @@ internal class PlayerController(
         controlsTick++
     }
 
+    // Sleep timer expiry (1.16.0): while an end time is set, a
+    // once-a-second loop keeps the chrome's remaining-minutes
+    // line fresh; at zero it pauses playback, raises the plain
+    // note and brings the controls up so the paused state is
+    // never a silent black screen. Re-picking a duration restarts
+    // this effect on the new end time; Off nulls it and the loop
+    // simply never runs.
+    LaunchedEffect(sleepEndAtMs) {
+        val end = sleepEndAtMs ?: return@LaunchedEffect
+        while (true) {
+            val remaining = end - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                exoPlayer.pause()
+                playerNote = "Sleep timer — playback paused"
+                controlsVisible = true
+                sleepEndAtMs = null
+                sleepRemainingMin = null
+                break
+            }
+            sleepRemainingMin = ((remaining + 59_999L) / 60_000L).toInt()
+            delay(1000L)
+        }
+    }
+
     /**
      * A server the viewer picked becomes current (quality
      * pick, source pick): set the audio intent from its
      * label and the separate-file pick that goes with it.
      * Dub -> its dub audio file (preferred languages first);
-     * Soft/Hard -> original (1), unless the viewer picked
+     * Soft/Hard -> original (-1), unless the viewer picked
      * audio manually this session, whose dub file rides by
      * language; unknown type -> the shipped preserve-by-
      * language. Per-show memory / preferred language still
      * re-apply in onTracksChanged and win over the
      * Soft/Hard return there. Embedded-track intent is
      * finished in onTracksChanged (tracks don't exist yet).
+     */
     fun applyServerAudioIntent(
         link: VideoLink,
         prevDubLang: String?,
@@ -4527,7 +5540,7 @@ internal class PlayerController(
     ) {
         // Label = playback reads the effective type too:
         // a server the panel calls Dub (files/remembered
-        // check) plays its dub audio, Soft/Hard original.
+        // proof) plays its dub audio, Soft/Hard original.
         serverAudioIntent =
             serverAudioIntentFor(effectiveTypeForLink(link))
         // Per-user default wins on multi-audio links: hard/soft
@@ -4536,7 +5549,7 @@ internal class PlayerController(
         val userDefault = com.xanyme.app.data.PlaybackSettings
             .preferredSubType(context)
         // An explicit Dub server tap beats the global
-        // hard/soft default (user Zoro Dub silence):
+        // hard/soft default (owner Zoro Dub silence):
         // label = playback for a hand pick; only auto /
         // failover picks ride the default.
         val explicitDub = explicitPick &&
@@ -4625,7 +5638,7 @@ internal class PlayerController(
 
     fun prepare(
         link: VideoLink,
-        startAtMsArg: Long,
+        startAtMs: Long,
         play: Boolean,
         mimeOverride: com.xanyme.app.data.StreamTyping.MimeOverride =
             com.xanyme.app.data.StreamTyping.MimeOverride.AUTO,
@@ -4651,14 +5664,14 @@ internal class PlayerController(
         preparedLinkUrl = link.url
         subOffsetAppliedMs = subDelayMs
         buffering = true
-        // Carried place truth: every prepare
+        // Carried place truth (1.22.42): every prepare
         // records where this stream is meant to start.
         // First load hands 0 with the resume place in
         // pendingSeekMs — that place is the carried
         // one. A deliberate restart hands 0 with no
         // pending place and clears it.
         carriedPlaceMs = when {
-            startAtMsArg > 0L -> startAtMsArg
+            startAtMs > 0L -> startAtMs
             pendingSeekMs > 0L -> pendingSeekMs
             else -> 0L
         }
@@ -4666,19 +5679,19 @@ internal class PlayerController(
             positionMs = carriedPlaceMs
         }
         // Mark this link tried for the failover ladder
-        // : every caller sets currentIndex to the
+        // (1.22.9): every caller sets currentIndex to the
         // link it prepares, retries of the same link included.
         if (videos.getOrNull(currentIndex) == link) {
             triedLinkIndices = triedLinkIndices + currentIndex
         }
-        // Remembered-hard exclusion (fix): a
+        // Remembered-hard exclusion (reviewer fix): a
         // server whose type memory proves Hard sub
         // never plays borrowed subtitle files over its
         // burned-in text, whatever borrowing attached
         // before the memory was read.
         // Classification never drops provided files:
         // own files always stay selectable. Exact
-        // borrowed-file identity (review
+        // borrowed-file identity (1.23.37, review
         // fix): only the stamped borrowedSubtitleUrls
         // come off — a legacy unstamped link keeps its
         // files, because borrowedFrom alone cannot
@@ -4694,7 +5707,7 @@ internal class PlayerController(
         // Borrowed subtitle files fetch with the DONOR
         // server's Referer/Origin/User-Agent (the
         // subtitle host may refuse the recipient's) —
-        // subtitle files ONLY. The stream
+        // subtitle files ONLY (1.22.67). The stream
         // itself always keeps this link's OWN stated
         // headers byte-exact: stream hosts are
         // referer-strict (Anistream Nero wants
@@ -4706,34 +5719,34 @@ internal class PlayerController(
         // renditions all ride the stream factory.
         // Donor-header routing covers exactly the
         // stamped borrowed files still present
-        // , never this server's
+        // (1.23.37, review fix), never this server's
         // own files beside them: a stamped set
         // disjoint from the current files routes
         // nothing, and a legacy unstamped set routes
         // nothing — no all-files donor routing.
         val borrowedSubtitleUrls =
             borrowedSubtitleRouteUrls(playLink)
-        // Streams ride the shared OkHttp client — the same
+        // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
         // DNS-over-HTTPS resolver — instead of a separate HTTP stack
         // on the system resolver, which is exactly the resolver that
-        // sinkholes source domains on the the network. The
+        // sinkholes source domains on the owner's network. The
         // link's own headers (UA included) ride as default request
         // properties; OkHttp follows redirects itself.
-        // Local mode: the file is already on this device,
+        // Local mode (1.16.0): the file is already on this device,
         // so it reads through the plain local data source — no
         // HTTP stack, no playback cache — while the MediaSource
         // built below is the very same one a streamed link gets,
         // so a downloaded playlist.m3u8 plays through the HLS
         // machinery exactly like a streamed one.
-        val sourceFactory = if (args.localMode) {
+        val sourceFactory = if (localMode) {
             DefaultMediaSourceFactory(context)
                 .setSubtitleParserFactory(OffsetSubtitleParserFactory { subDelayMs })
                 .setDataSourceFactory(DefaultDataSource.Factory(context))
         } else {
             val sharedClient =
                 eu.kanade.tachiyomi.network.NetworkHelper.get().client
-            // Sanitise at prepare: stated
+            // Sanitise at prepare (1.23.33): stated
             // Host/Range/Content-Length/Connection/
             // Accept-Encoding and invalid entries
             // never reach OkHttp (it throws on
@@ -4752,7 +5765,7 @@ internal class PlayerController(
             // App-road marker (stripped by the shared
             // interceptor): playback HTTP is never
             // deadline-cancelled by a resolving
-            // candidate.
+            // candidate (1.22.54).
             val streamHttpFactory = OkHttpDataSource.Factory(
                 sharedClient
             ).setDefaultRequestProperties(
@@ -4805,7 +5818,7 @@ internal class PlayerController(
                 } else {
                     streamHttpFactory
                 }
-            // Playback cache: the factory above is
+            // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
             // CacheDataSource over the shared SimpleCache, so the
             // link's per-source headers/cookies ride the upstream
@@ -4829,9 +5842,9 @@ internal class PlayerController(
                 )
         }
         // The item is built by buildVideoMediaItem: explicit MIME
-        // typing from the URL + the subtitle configurations
+        // typing from the URL (1.1.9) + the subtitle configurations
         // (only the FIRST soft sub flagged default — flagging them
-        // all, the pre- behaviour, left which one plays to the
+        // all, the pre-1.1.6 behaviour, left which one plays to the
         // track selector's tie-breaking).
         // Sniffed subtitle formats ride along: a file whose
         // content proved SRT/ASS/TTML is never re-guessed as
@@ -4877,7 +5890,7 @@ internal class PlayerController(
         } else {
             null
         }
-        // Master-only guard (AniHub, verified ):
+        // Master-only guard (AniHub, verified 1.22.40):
         // a separate-audio entry that is the handed
         // master's own EXT-X-MEDIA rendition was already
         // stripped in the loader by exact rendition
@@ -4911,7 +5924,7 @@ internal class PlayerController(
         // claimed left the selector's auto pick (a
         // dub could replace the hand-picked audio).
         appliedAudioKey = null
-        // Fresh item, fresh cue watch: the new
+        // Fresh item, fresh cue watch (row 128): the new
         // stream's selected track must prove its cues again,
         // and its text tracks get their own Diagnostics
         // record. Switching back re-prepares, so the
@@ -4937,7 +5950,7 @@ internal class PlayerController(
         tracksSettledLinkKey = null
         tracksSettleWatchKey = null
         tracksSettleSinceMs = 0L
-        // (source1 soft subs -> source2 hard subs
+        // 1.22.6 (owner: source1 soft subs -> source2 hard subs
         // showed stale subtitle options; changing subtitles
         // stopped playing): track overrides from the OLD stream
         // must never ride into the new one. Clear audio+text
@@ -4982,7 +5995,7 @@ internal class PlayerController(
                 )
                 .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                 // Merged dub language on the selector
-                // itself: blank-format merged
+                // itself (1.23.25): blank-format merged
                 // track still wins over embedded
                 // original; cleared when no merge.
                 .setPreferredAudioLanguage(
@@ -5004,19 +6017,19 @@ internal class PlayerController(
                 .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                 .build()
         appliedVariantLinkKey = null
-        // : start position rides setMediaSource atomically.
-        // The old prepare+seekTo pair could land the seek
+        // 1.22.6: start position rides setMediaSource atomically.
+        // The old prepare()+seekTo() pair could land the seek
         // before the item was ready on a fresh source/quality/
-        // audio switch and restart from zero (source and
+        // audio switch and restart from zero (owner: source and
         // sub/dub switches lose the place / cut the video).
-        exoPlayer.setMediaSource(playSource, startAtMsArg.coerceAtLeast(0L))
+        exoPlayer.setMediaSource(playSource, startAtMs.coerceAtLeast(0L))
         exoPlayer.setPlaybackSpeed(speed)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = play && !externalParked
         streamError = null
         nextFired = false
         // A fresh link restarts the stall watchdog's grace
-        // window.
+        // window (1.17.3).
         stallLastPositionMs = -1L
         stallFired = false
         // Patch B: a fresh prepare owes a first frame
@@ -5044,12 +6057,12 @@ internal class PlayerController(
         firstFrameFired = false
         bufferingAccumMs = 0L
         bufferingSinceMs = 0L
-        // Play-attempt record: the prepare
+        // Play-attempt record (1.23.22): the prepare
         // leg, naming the server + height actually
         // handed to the player — labels only, never
         // a URL. First mark of the stage wins, so a
         // retry/re-attach never rewrites the leg.
-        if (!args.localMode) {
+        if (!localMode) {
             com.xanyme.app.data.Diagnostics
                 .noteAttemptStage(
                     "prepare",
@@ -5065,11 +6078,42 @@ internal class PlayerController(
         }
     }
 
+    // Late donor re-attach (1.23.16, row 633): the
+    // playing link gained borrowed subtitle files from a
+    // drain arrival — rebuild its item at the SAME
+    // position and play state so the files ride now.
+    // No episode restart, no place move, borrowed
+    // headers ride through prepare's donor routing.
+    LaunchedEffect(subtitleReattachKey) {
+        val key = subtitleReattachKey
+        if (key.isBlank()) return@LaunchedEffect
+        val link = videos.getOrNull(currentIndex)
+            ?: return@LaunchedEffect
+        if (!key.startsWith(link.url + "|")) {
+            return@LaunchedEffect
+        }
+        if (link.subtitleUrls.isEmpty() ||
+            subPref == "off" || subtitleIntentOff() ||
+            link.hardSubbed || link.subType == "hard"
+        ) {
+            subtitleReattachKey = ""
+            return@LaunchedEffect
+        }
+        prepare(
+            link,
+            exoPlayer.currentPosition.coerceAtLeast(0L),
+            exoPlayer.playWhenReady,
+            reattachSubtitles = true
+        )
+        subtitleReattachKey = ""
+    }
+
     /**
-     * Link list per play: every play records
+     * Link list per play (1.22.9, row 84): every play records
      * the ranked server list (labels + types) and any dropped
      * hosters in Diagnostics, so a phone-vs-TV divergence is
      * comparable from one screenshot each instead of guessed.
+     */
     fun recordLinkList(
         links: List<VideoLink>,
         dropped: List<ExtensionBridge.DroppedHoster>,
@@ -5089,7 +6133,7 @@ internal class PlayerController(
         }
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
-                args.db, servingSource ?: activeSourceName ?: "Unknown source",
+                db, servingSource ?: activeSourceName ?: "Unknown source",
                 "", "Playing the stream",
                 "Link list (${links.size}) — playing " +
                     videoLinkLabel(links[0], types[0]) +
@@ -5104,7 +6148,7 @@ internal class PlayerController(
                             " [type=${types[i].ifBlank { "?" }}]"
                         )
                         // Universal per-link track evidence
-                        // : counts + labels + host +
+                        // (1.22.37): counts + labels + host +
                         // redacted path shape for EVERY link
                         // and source — never a signed URL.
                         append(
@@ -5150,15 +6194,16 @@ internal class PlayerController(
     }
 
     /**
-     * Cross-source failover: ask the caller's loader for
+     * Cross-source failover (1.1.9): ask the caller's loader for
      * the same episode from the next untried source and swap the
      * link set over, keeping the viewer's place. The note
      * announces the switch in plain words, no source names
      * (Patch A clean loading). When no source
      * is left, the error view says so in plain words.
+     */
     fun tryNextSource() {
-        val loaderFn = args.nextSourceLoader ?: return
-        // : a manual pick in flight outranks automatic
+        val loaderFn = nextSourceLoader ?: return
+        // Row 193: a manual pick in flight outranks automatic
         // failover — the old stream erroring/stalling while
         // the viewer's chosen source resolves must not bump
         // the generation and drop their pick.
@@ -5166,7 +6211,7 @@ internal class PlayerController(
         // A hand pick in flight outranks automatic
         // failover too: never bump its generation away.
         if (pendingPickBusy != null) return
-        // : automatic failover is a generation too —
+        // Row 193: automatic failover is a generation too —
         // a manual pick made while it resolves supersedes it.
         val generation = ++sourceGeneration
         currentResolveGeneration = generation
@@ -5181,7 +6226,7 @@ internal class PlayerController(
             android.os.SystemClock.elapsedRealtime(), false)
         loading = true
         resolveJob = scope.launch {
-            // Honest failover: before other
+            // Honest failover (1.23.30): before other
             // sources, untried SAME-source servers
             // are tried serially, bounded
             // (SAME_SOURCE_FAILOVER_MAX), a 429 stops
@@ -5198,7 +6243,7 @@ internal class PlayerController(
             val attemptElapsedMs =
                 android.os.SystemClock.elapsedRealtime() -
                     watchdogState.attemptStartedAtMs
-            if (!args.localMode && sameSid != 0L &&
+            if (!localMode && sameSid != 0L &&
                 sameEp.isNotBlank() &&
                 (firstFrameRendered ||
                     com.xanyme.app.data.StreamWalkPolicy
@@ -5257,7 +6302,7 @@ internal class PlayerController(
                                 sameSid, sameEp,
                                 row.slotId
                                     .ifBlank { row.name },
-                                args.mediaId
+                                mediaId
                             )
                     } catch (e: CancellationException) {
                         throw e
@@ -5410,7 +6455,7 @@ internal class PlayerController(
                 if (isActive) settleCancelledResolve(generation)
                 throw e
             } catch (t: Throwable) {
-                // Real reason preserved,
+                // Real reason preserved (1.23.30),
                 // never collapsed to a generic line.
                 LoadedLinks(
                     emptyList(),
@@ -5437,7 +6482,7 @@ internal class PlayerController(
                 failoverAttempts = attempts
                 finishResolve(generation)
                 // Commit AFTER prepare succeeds (below), not
-                // on resolve success alone.
+                // on resolve success alone (reviewer P2).
                 currentDroppedHosters = next.dropped
                 deferredStreamError = null
                 val from = activeSourceName
@@ -5447,7 +6492,7 @@ internal class PlayerController(
                 val ranked = rankedLinks(next.videos, next.sourceName)
                 activeSourceName = next.sourceName
                 activeSourceKeyState = next.sourceId.toString()
-                // Simple words only: a
+                // Simple words only (owner, 1.22.27): a
                 // dropped server is named in the Quality
                 // panel, never toasted. Failover announced,
                 // never silent — plain words, no names
@@ -5526,7 +6571,7 @@ internal class PlayerController(
             } else {
                 finishResolve(generation)
                 loading = false
-                // Honest failover: name
+                // Honest failover (1.23.30): name
                 // every tried/skipped server and
                 // source with its real reason —
                 // never a generic line.
@@ -5551,7 +6596,7 @@ internal class PlayerController(
                 scope.launch {
                     com.xanyme.app.data.Diagnostics
                         .record(
-                            args.db,
+                            db,
                             activeSourceName
                                 ?: "Resolver",
                             "",
@@ -5573,10 +6618,10 @@ internal class PlayerController(
     }
 
     /**
-     * Stall watchdog: playback should be playing
+     * Stall watchdog (1.17.3): playback should be playing
      * but the position has not moved for
      * [STALL_THRESHOLD_MS]. A stall delivers no player
-     * error — the picture just stops (the the frozen
+     * error — the picture just stops (the owner's frozen
      * frame with the skip pills sitting on it) — so the
      * error listener can never walk the ladder for it; the
      * watchdog (fed by the position ticker) does, along the
@@ -5584,13 +6629,14 @@ internal class PlayerController(
      * source, then the error view. The stall is announced
      * in plain words and saved to Diagnostics. Fires once
      * per stall; re-arms when progress resumes.
+     */
     fun handleStall(blackStream: Boolean = false) {
         // A stall of the OLD stream while a switch/load is
         // resolving must not walk the ladder against the
         // incoming source; re-arm and let the switch land.
         if (sourceSwitching || loading) {
             // Preserve stall: walks immediately if
-            // the switch fails.
+            // the switch fails (1.23.35).
             deferredStall = true
             watchdogState = watchdogState.copy(actionInFlight = false)
             stallFired = false
@@ -5614,7 +6660,7 @@ internal class PlayerController(
         }
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
-                args.db, activeSourceName ?: "Unknown source", "",
+                db, activeSourceName ?: "Unknown source", "",
                 "Playing the stream",
                 if (blackStream) {
                     "Black stream — no first frame"
@@ -5654,7 +6700,7 @@ internal class PlayerController(
                 playerNote = baseNote
                 prepare(videos[currentIndex], positionMs, true)
             }
-            args.nextSourceLoader != null -> {
+            nextSourceLoader != null -> {
                 // tryNextSource announces the switch itself
                 // in plain words and lands on
                 // the error view when no source is left.
@@ -5672,9 +6718,9 @@ internal class PlayerController(
     }
 
     /** Walk a stream error that was deferred during a
-     * switch, once the switch has failed and the old
-     * (dead) stream is what remains: next link, then next
-     * source, then the error view. */
+     *  switch, once the switch has failed and the old
+     *  (dead) stream is what remains: next link, then next
+     *  source, then the error view. */
     fun walkDeferredStreamError() {
         val chain = deferredStreamError
         if (chain == null) {
@@ -5707,7 +6753,7 @@ internal class PlayerController(
                 )
                 prepare(videos[currentIndex], positionMs, true)
             }
-            args.nextSourceLoader != null -> tryNextSource()
+            nextSourceLoader != null -> tryNextSource()
             else -> {
                 streamError =
                     com.xanyme.app.data.plainStreamHeadline(chain)
@@ -5717,7 +6763,7 @@ internal class PlayerController(
     }
 
     /**
-     * In-player source switch: the viewer
+     * In-player source switch (1.17.0, spec §4): the viewer
      * picked [key] in the Source panel. The panel closes, the
      * current position is captured, and the switch loader runs
      * WITHOUT tearing down the playing link set — the picture
@@ -5731,17 +6777,18 @@ internal class PlayerController(
      * plus the prefetch flag, so the next episode can prefetch
      * through the new source. The captured position rides the
      * resume path's pendingSeekMs mechanism (STATE_READY seeks
-     * there) and is also handed to prepare directly, and
+     * there) and is also handed to prepare() directly, and
      * playback autoplays iff it was playing. On Failure the
      * plain reason becomes the note and playback is untouched.
-    // Quality-tap variant resolve: a kept
+     */
+    // Quality-tap variant resolve (1.23.29): a kept
     // unresolved variant resolves ONLY on its tap,
     // serially; outcome stays in-panel. Returns true
     // when handled here (caller must not prepare the
     // stated placeholder). 429 = plain wait, no retry.
     fun pickQualityVariantIfKept(idx: Int): Boolean {
         val link = videos.getOrNull(idx) ?: return false
-        if (idx == currentIndex || args.localMode ||
+        if (idx == currentIndex || localMode ||
             servingSourceId == 0L ||
             servingEpisodeUrl.isBlank()
         ) {
@@ -5774,7 +6821,7 @@ internal class PlayerController(
         // — initialized alone no longer sends an aged
         // signed address or a placeholder straight to
         // prepare. The kept-placeholder mirror
-        // stands inside the decision: an
+        // (1.23.37) stands inside the decision: an
         // uninitialized link with any kept variant
         // enters even on a height/title mismatch.
         // No kept variants at all = nothing to
@@ -5893,7 +6940,7 @@ internal class PlayerController(
                 }
             } finally {
                 // Failure re-arms the fill this tap
-                // cancelled; 429 holds.
+                // cancelled (gate P1-4); 429 holds.
                 // A superseded resolve does neither —
                 // the newer pick owns the fill state.
                 if (!played &&
@@ -5914,11 +6961,11 @@ internal class PlayerController(
         return true
     }
 
-    // Stated-variant quality tap: a
+    // Stated-variant quality tap (1.23.30): a
     // details-filled server's stated quality that
     // was kept unresolved resolves exactly now,
     // serially; outcome stays in-panel on failure.
-    // Busy/generation: a double-tap on
+    // Busy/generation (gate P2): a double-tap on
     // the SAME quality is a no-op (one resolve,
     // one prepare), a different quality
     // supersedes, and a superseded resolve never
@@ -5933,11 +6980,11 @@ internal class PlayerController(
             ?.let { "${it}p" }
             ?: plainBitrateLabel(bitrate)
             ?: title.ifBlank { "That quality" }
-        if (args.localMode || servingSourceId == 0L ||
+        if (localMode || servingSourceId == 0L ||
             servingEpisodeUrl.isBlank() ||
             slotId.isBlank()
         ) {
-            // Never a silent tap.
+            // Never a silent tap (1.23.30).
             pickOutcome = tapFailureOutcome(
                 label, "list changed"
             )
@@ -5968,7 +7015,7 @@ internal class PlayerController(
                         servingEpisodeUrl,
                         slotId,
                         height.takeIf { it > 0 },
-                        args.title,
+                        title,
                         bitrate
                     )
                 if (generation !=
@@ -6109,22 +7156,22 @@ internal class PlayerController(
         // could loop the viewer through failover.
         fromUnlockRetry: Boolean = false,
         // The door's stated side/language/quality on
-        // the unlock retry: resolution
+        // the unlock retry (reviewer P1): resolution
         // and ranking ask for that same Dub/quality,
         // never the Settings Sub default.
         unlockPreferredType: String? = null,
         unlockLanguage: String = "",
         unlockResolution: Int? = null
     ) {
-        val loaderFn = args.switchLoader ?: return
-        // : a manual source change NEVER opens settings
+        val loaderFn = switchLoader ?: return
+        // 1.22.6: a manual source change NEVER opens settings
         // and never leaves the player. The old panel row
         // ("Open Sources") navigated away to the Sources screen
-        // (video cut off, check); the Source row now opens
+        // (video cut off, owner proof); the Source row now opens
         // this in-player switcher on both faces.
         sourcesOpen = false
         settingsOpen = false
-        // : a pick during loading / during another
+        // Row 193: a pick during loading / during another
         // switch is honoured, not swallowed. The old
         // `if (sourceSwitching) return` (plus chrome hidden
         // while loading) made the Source door unreachable
@@ -6145,7 +7192,7 @@ internal class PlayerController(
             // settle loading itself: clear it when the old
             // stream is playing, or re-run the first load
             // when the cancelled pick had superseded it
-            // and nothing is playing yet (
+            // and nothing is playing yet (reviewer P1 —
             // the old code stranded the spinner forever).
             sourceGeneration++
             currentResolveGeneration = 0
@@ -6156,7 +7203,7 @@ internal class PlayerController(
             switchingTargetName = null
             sourceSwitching = false
             controlsVisible = true
-            if (videos.isEmpty() && !args.localMode) {
+            if (videos.isEmpty() && !localMode) {
                 playerNote =
                     "Staying here. Trying again."
                 retryTick++
@@ -6178,7 +7225,7 @@ internal class PlayerController(
         sourceSwitching = true
         loadError = null
         // Details fill cancels on source switch
-        // ; it restarts after the new
+        // (1.23.30); it restarts after the new
         // source's first frame.
         stopLoadAllAndDrain()
         // Preserve stall clock across the tap: a
@@ -6190,7 +7237,7 @@ internal class PlayerController(
                 android.os.SystemClock.elapsedRealtime(), false
             )
         }
-        switchingTargetName = args.sourceOptions
+        switchingTargetName = sourceOptions
             .firstOrNull { it.key == key }?.name
             ?: if (key == "auto") "Auto" else key
         // Clean switching (Patch A): spinner only, no
@@ -6226,7 +7273,7 @@ internal class PlayerController(
                 // this resolved: drop it, release its proxy
                 // claim, and settle the flags only if no
                 // current resolve owns them (a cancel bump
-                // owns nothing — ).
+                // owns nothing — reviewer P1).
                 (outcome as? SourceSwitchOutcome.Success)
                     ?.videos?.let {
                         LocalProxyServers.releaseForLinks(it)
@@ -6245,7 +7292,7 @@ internal class PlayerController(
                         // still playing underneath.
                         loading = false
                         controlsVisible = true
-                        if (videos.isEmpty() && !args.localMode &&
+                        if (videos.isEmpty() && !localMode &&
                             fromUnlockRetry
                         ) {
                             // The unlock retry is spent: say
@@ -6258,7 +7305,7 @@ internal class PlayerController(
                                     "after unlocking the " +
                                     "video server."
                             )
-                        } else if (videos.isEmpty() && !args.localMode) {
+                        } else if (videos.isEmpty() && !localMode) {
                             playerNote = "No playable videos " +
                                 "came back from that source. " +
                                 "Trying the first source again."
@@ -6300,7 +7347,7 @@ internal class PlayerController(
                         // Commit after prepare succeeds
                         // (below): a pick whose prepare
                         // throws must not persist as if it
-                        // had played.
+                        // had played (reviewer P2).
                         currentDroppedHosters = outcome.dropped
                         deferredStreamError = null
                         activeSourceName = outcome.sourceName
@@ -6347,13 +7394,13 @@ internal class PlayerController(
                         // it replaces must not outlive it.
                         loading = false
                         // Dropped servers: Quality panel
-                        // only, no toast.
+                        // only, no toast (owner, 1.22.27).
                         playerNote = "Switched source"
                         recordLinkList(
                             ranked, outcome.dropped,
                             outcome.sourceName
                         )
-                        // Resume playing automatically (user
+                        // Resume playing automatically (owner
                         // rule): a deliberate switch is a watch
                         // intent, even if buffering had flipped
                         // isPlaying false at tap time. The one
@@ -6381,7 +7428,7 @@ internal class PlayerController(
                     sourceSwitching = false
                     loading = false
                     controlsVisible = true
-                    if (videos.isEmpty() && !args.localMode &&
+                    if (videos.isEmpty() && !localMode &&
                         fromUnlockRetry
                     ) {
                         // Unlock retry spent, nothing
@@ -6394,7 +7441,7 @@ internal class PlayerController(
                             "Loading videos",
                             outcome.plainReason
                         )
-                    } else if (videos.isEmpty() && !args.localMode) {
+                    } else if (videos.isEmpty() && !localMode) {
                         // The pick beat the first load and
                         // failed, and the stale first load
                         // was dropped by generation: nothing
@@ -6431,6 +7478,7 @@ internal class PlayerController(
      * by the viewer's Quality intent exactly as a manual
      * source pick is — same hoster/quality selection,
      * never a restart from the catalog.
+     */
     fun openUnlockDoor() {
         val door = unlockDoor ?: return
         val source = LoadedExtensions.byId(door.sourceId)
@@ -6494,7 +7542,7 @@ internal class PlayerController(
     }
 
     /**
-     * Identity of one subtitle application: the
+     * Identity of one subtitle application (1.22.13): the
      * link PLUS the text tracks the stream actually carries
      * right now. The old key was the link alone, consumed on
      * the FIRST onTracksChanged — when a dub stream's text
@@ -6503,6 +7551,7 @@ internal class PlayerController(
      * state is deliberately NOT in the signature, so the
      * onTracksChanged our own override triggers does not
      * re-apply (no loop); a changed text-track set does.
+     */
     fun subtitleApplyKey(
         link: VideoLink?,
         index: Int,
@@ -6523,31 +7572,32 @@ internal class PlayerController(
     }
 
     /**
-     * Apply the persisted subtitle choice (rework,
+     * Apply the persisted subtitle choice (1.22.13 rework,
      * dub subs not showing):
      * - Off (a manual choice, global or per-show) disables
-     * text tracks — respected on every server, dub included,
-     * until the viewer turns subtitles back on.
+     *   text tracks — respected on every server, dub included,
+     *   until the viewer turns subtitles back on.
      * - A hard-sub server disables text too: its subtitles are
-     * burned in, an embedded rendition pinned by a choice
-     * made on another server would double-subtitle it.
-     * Switching back re-prepares and re-applies, so the
-     * dub/soft choice returns untouched.
+     *   burned in, an embedded rendition pinned by a choice
+     *   made on another server would double-subtitle it.
+     *   Switching back re-prepares and re-applies, so the
+     *   dub/soft choice returns untouched.
      * - Auto PINS a track ([subtitleAutoPickIndex]: preferred
-     * language, else the stream default, else the first
-     * full track) instead of clearing overrides and hoping
-     * the selector picks one — embedded dub renditions
-     * carry no default flag, so it picked none. The
-     * preferred language applies under Auto even when the
-     * per-show memory is itself "auto" (that memory names
-     * no language; a per-show "track:"/"off" still wins
-     * outright in its own branch).
+     *   language, else the stream default, else the first
+     *   full track) instead of clearing overrides and hoping
+     *   the selector picks one — embedded dub renditions
+     *   carry no default flag, so it picked none. The
+     *   preferred language applies under Auto even when the
+     *   per-show memory is itself "auto" (that memory names
+     *   no language; a per-show "track:"/"off" still wins
+     *   outright in its own branch).
      * - A stored track key pins exactly that track when this
-     * stream carries it (supported); when it does not — a
-     * pick made on the soft server, now playing the dub —
-     * the Auto pick stands in instead of leaving nothing
-     * selected. Switching back finds the pinned track
-     * again and re-pins it.
+     *   stream carries it (supported); when it does not — a
+     *   pick made on the soft server, now playing the dub —
+     *   the Auto pick stands in instead of leaving nothing
+     *   selected. Switching back finds the pinned track
+     *   again and re-pins it.
+     */
     fun applySubtitlePref(current: Tracks?) {
         val t = current ?: return
         val builder = exoPlayer.trackSelectionParameters.buildUpon()
@@ -6580,7 +7630,7 @@ internal class PlayerController(
                 }
             }
         }
-        // One representative per language: the
+        // One representative per language (1.22.14): the
         // same dedupe the menu shows, embedded full track
         // ahead of an external file, so Auto can never pin
         // a dead external twin and hide the working one.
@@ -6626,11 +7676,9 @@ internal class PlayerController(
             val key = canonicalLanguageName(
                 rawKey.substringBefore("|")
             ) ?: rawKey.substringBefore("|")
-            // Exact tapped track first:
-            // full key incl. region/roles against
-            // EVERY text track, never only the
-            // language representative. Language
-            // fallback only when exact is absent.
+            // Exact tapped track first: full key
+            // incl. region/roles against every text
+            // track; language fallback only absent.
             override = textTracks
                 .firstOrNull {
                     trackKey(it.third).equals(
@@ -6659,7 +7707,7 @@ internal class PlayerController(
                         supported = true
                     )
                 },
-                // correction: Auto respects the
+                // Owner correction: Auto respects the
                 // source default (DEFAULT flag, then
                 // source order). Only an explicitly set
                 // user/intent language outranks it;
@@ -6693,15 +7741,16 @@ internal class PlayerController(
     }
 
     /**
-     * Diagnostics text-track record per play (
-     * ): every text track the stream reported —
+     * Diagnostics text-track record per play (1.22.15,
+     * row 128): every text track the stream reported —
      * language, embedded/external, selected, supported —
-     * so the next check convicts from evidence (selected-
+     * so the next proof convicts from evidence (selected-
      * but-dead vs nothing carried) instead of guessing.
      * De-duped per link + track set + selection; a heal or
      * manual switch changes the selection and records again.
      * The record itself lives in data/Diagnostics.kt; this
      * only calls it, like every other player record.
+     */
     fun recordTextTracks(current: Tracks, link: VideoLink?) {
         // No link yet / no track groups at all is not
         // evidence of "no subtitles" — wait for the stream.
@@ -6721,7 +7770,7 @@ internal class PlayerController(
             } + "|$subPref|$effectiveType"
         if (textTrackDiagKey == diagKey) return
         textTrackDiagKey = diagKey
-        // Plain verdict first: the summary itself
+        // Plain verdict first (1.22.16): the summary itself
         // answers source-vs-app — source carries none,
         // files given but not loaded, present but
         // unsupported/unselected, or selected (the cue
@@ -6740,7 +7789,7 @@ internal class PlayerController(
         )
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
-                args.db, activeSourceName ?: "Unknown source", "",
+                db, activeSourceName ?: "Unknown source", "",
                 "Playing the stream",
                 verdict,
                 buildString {
@@ -6798,7 +7847,7 @@ internal class PlayerController(
     }
 
     /**
-     * Tracks-ready settle, checked by the
+     * Tracks-ready settle (reviewer P1), checked by the
      * position ticker: groups reported = ready at once
      * (the panel reads that directly); groups still EMPTY
      * after the stream has PLAYED the settle window =
@@ -6809,8 +7858,9 @@ internal class PlayerController(
      * chance, exactly the no-subtitle note's bar. Runs
      * regardless of Off/hard: readiness is about the
      * track list, not the subtitle choice.
+     */
     /**
-     * check-of-no-text donor re-trigger:
+     * Proof-of-no-text donor re-trigger (1.23.27):
      * the playing link just proved it carries no
      * text track, so search the LOADED set again
      * ([borrowAfterNoTextProof] — no unselected
@@ -6819,8 +7869,9 @@ internal class PlayerController(
      * place; the once-per-episode note is consumed
      * with the borrowing said plainly. Returns true
      * when the playing link gained subtitle files.
+     */
     fun retriggerBorrowAfterNoTextProof(): Boolean {
-        if (args.localMode || subPref == "off" ||
+        if (localMode || subPref == "off" ||
             subtitleIntentOff()
         ) {
             return false
@@ -6848,9 +7899,9 @@ internal class PlayerController(
         videos = after
         subtitleReattachKey = playingAfter.url + "|" +
             subtitleSignature(playingAfter)
-        noSubNoteLinkKey = "${args.mediaId}:${args.episodeNumber}"
+        noSubNoteLinkKey = "$mediaId:$episodeNumber"
         showSubtitleNote(
-            "nosub:${args.mediaId}:${args.episodeNumber}",
+            "nosub:$mediaId:$episodeNumber",
             "No subtitles on this server — borrowing " +
                 "them from " +
                 playingAfter.borrowedSubtitlesFrom
@@ -6860,7 +7911,7 @@ internal class PlayerController(
     }
 
     fun loadSubtitleDonor(slotId: String, donorLabel: String) {
-        if (args.localMode || servingSourceId == 0L ||
+        if (localMode || servingSourceId == 0L ||
             servingEpisodeUrl.isBlank() || donorPickBusySlot != null) return
         if (videos.getOrNull(currentIndex) == null) return
         donorPickBusySlot = slotId; donorNoFilesMessage = null
@@ -6869,7 +7920,7 @@ internal class PlayerController(
         scope.launch {
             try {
                 val result = ExtensionBridge.fetchSubtitleDonorManual(
-                    servingSourceId, servingEpisodeUrl, slotId, args.mediaId)
+                    servingSourceId, servingEpisodeUrl, slotId, mediaId)
                 if (generation != sourceGeneration) return@launch
                 if (result.state != com.xanyme.app.data.ManualPickState.PLAYABLE ||
                     result.videos.isEmpty()) {
@@ -6893,7 +7944,7 @@ internal class PlayerController(
                 videos = updated
                 val playingAfter = updated.getOrNull(currentIndex) ?: return@launch
                 subDelayMs = PlayerPrefs.subtitleOffsetMs(
-                    prefs, args.mediaId, playingAfter.borrowedSubtitlesFrom)
+                    prefs, mediaId, playingAfter.borrowedSubtitlesFrom)
                 // Stamp with the donor value (review
                 // fix), same as the donor reload: the
                 // re-attach prepare stamps it again,
@@ -6901,7 +7952,7 @@ internal class PlayerController(
                 // must not leave the old stamp behind.
                 subOffsetAppliedMs = subDelayMs
                 subtitleReattachKey = playingAfter.url + "|" + subtitleSignature(playingAfter)
-                noSubNoteLinkKey = "${args.mediaId}:${args.episodeNumber}"
+                noSubNoteLinkKey = "$mediaId:$episodeNumber"
             } finally { donorPickBusySlot = null }
         }
     }
@@ -6916,7 +7967,7 @@ internal class PlayerController(
             tracksSettleSinceMs = 0L
             return
         }
-        val key = "${args.mediaId}:${args.episodeNumber}|${link.url}#$currentIndex"
+        val key = "$mediaId:$episodeNumber|${link.url}#$currentIndex"
         if (tracksSettledLinkKey == key) return
         if (!exoPlayer.isPlaying) {
             tracksSettleSinceMs = 0L
@@ -6934,7 +7985,7 @@ internal class PlayerController(
             tracksSettledLinkKey = key
             tracksSettleWatchKey = null
             tracksSettleSinceMs = 0L
-            // Settled-empty is check of no text:
+            // Settled-empty is proof of no text:
             // re-trigger the loaded-set donor search
             // now, not only when a later arrival or
             // the note's own settle happens by.
@@ -6943,7 +7994,7 @@ internal class PlayerController(
     }
 
     /**
-     * No-subtitle player note, checked by the
+     * No-subtitle player note (1.22.16), checked by the
      * position ticker beside the cue heal: the stream has
      * PLAYED for [NO_SUB_NOTE_SETTLE_MS] with zero text
      * tracks reported → say so once per link, naming the
@@ -6963,6 +8014,7 @@ internal class PlayerController(
      * firing unseen. Unsupported tracks are NOT zero
      * tracks: no note here, the panel's playable wording
      * covers them.
+     */
     fun checkNoSubtitleNote() {
         fun clearWatch() {
             noSubWatchLinkKey = null
@@ -6992,7 +8044,7 @@ internal class PlayerController(
             noSubWatchSinceMs = 0L
             return
         }
-        val key = "${args.mediaId}:${args.episodeNumber}"
+        val key = "$mediaId:$episodeNumber"
         if (noSubNoteLinkKey == key) return
         val nowMs = android.os.SystemClock.elapsedRealtime()
         if (noSubWatchLinkKey != key || noSubWatchSinceMs == 0L) {
@@ -7003,8 +8055,8 @@ internal class PlayerController(
         if (nowMs - noSubWatchSinceMs < NO_SUB_NOTE_SETTLE_MS) {
             return
         }
-        // check landed: one loaded-set donor search
-        // before saying anything. Gained
+        // Proof landed: one loaded-set donor search
+        // before saying anything (1.23.27). Gained
         // files re-attach and the borrowing is said
         // inside the re-trigger; no donor, the note
         // names the best loaded donor if one exists
@@ -7020,7 +8072,7 @@ internal class PlayerController(
             "nosub:$key",
             noSubtitlePlayerNote(
                 subType = effectiveType,
-                localMode = args.localMode,
+                localMode = localMode,
                 hasSubtitleFiles =
                     link.subtitleUrls.isNotEmpty() ||
                         link.borrowedSubtitlesFrom
@@ -7042,11 +8094,12 @@ internal class PlayerController(
      * (intent order) at the same place, capped per episode.
      * This is failover — the manual intent is kept, never
      * overwritten by the server that rescued playback.
+     */
     fun subtitleServerFallback(
         deadLang: String,
         requireSubtitleEvidence: Boolean = false
     ): Boolean {
-        if (args.localMode || subtitleServerFallbacks >= 2) return false
+        if (localMode || subtitleServerFallbacks >= 2) return false
         val types = videos.map { effectiveTypeForLink(it) }
         val ranked = rankLinkIndices(
             links = videos,
@@ -7058,7 +8111,7 @@ internal class PlayerController(
             subtitleProof = subtitleProofMemory,
             // Explicit pref only: blank means the
             // source's own default, never forced
-            // English (correction).
+            // English (owner correction).
             preferredSubtitleLang = if (subPref == "off") {
                 ""
             } else {
@@ -7114,10 +8167,11 @@ internal class PlayerController(
      * CONTENT name the format. A mismatch reloads the same
      * link with the correct parser in seconds instead of a
      * silent selected track until the 45 s cue heal; a dead
-     * file (HTTP error / HTML / empty) records dead check
+     * file (HTTP error / HTML / empty) records dead proof
      * and falls back to an alternate track or the nearest
      * server. Off and hard-sub servers never check. A fetch
      * failure proves nothing and changes nothing.
+     */
     fun maybeSniffSubtitleFile(link: VideoLink, current: Tracks?) {
         if (subPref == "off" || subtitleIntentOff() ||
             link.subtitleUrls.isEmpty()
@@ -7155,7 +8209,7 @@ internal class PlayerController(
         val formatKey = "${link.url}|$idx"
         val linkUrl = link.url
         // Borrowed files sniff with the donor identity
-        // headers too (subtitle road only, ) —
+        // headers too (subtitle road only, 1.22.67) —
         // the recipient's headers can false-prove a
         // good borrowed file dead.
         val headers = subtitleHeadersFor(link)
@@ -7230,7 +8284,7 @@ internal class PlayerController(
                 recordSubtitleProof(nowLink, type, lang, "dead")
                 scope.launch {
                     com.xanyme.app.data.Diagnostics.record(
-                        args.db, activeSourceName ?: "Unknown source",
+                        db, activeSourceName ?: "Unknown source",
                         "", "Playing the stream",
                         "Verdict: stated subtitle file is dead " +
                             "($displayLang, HTTP $httpCode)",
@@ -7351,7 +8405,7 @@ internal class PlayerController(
 
 
     /**
-     * Cue heal, checked
+     * Cue heal (1.22.15, row 128; reviewer P1-2), checked
      * by the position ticker: the selected text track has
      * produced ZERO cues (none seen since it was selected,
      * none current) over 45 s of accumulated PLAYING
@@ -7365,6 +8419,7 @@ internal class PlayerController(
      * The stored subtitle preference is NOT rewritten, so
      * the next episode / switch-back starts from the
      * viewer's own choice again.
+     *
      * False-heal guards: only playing time accumulates
      * (paused/buffering ticks add nothing, at playback
      * speed, so 0.5x needs 90 s of wall time); any seek —
@@ -7378,6 +8433,7 @@ internal class PlayerController(
      * 45 s of continuous playback can still false-heal —
      * that is the accepted cost of fixing a dead track,
      * bounded by the cap and the tried set.
+     */
     fun checkSubtitleCueHeal() {
         val link = videos.getOrNull(currentIndex) ?: return
         // Off / hard suppression reads the effective type
@@ -7558,7 +8614,7 @@ internal class PlayerController(
         if (next == null) {
             // Cap reached or no alternate: stop watching this
             // track (no retry loop). The viewer is told once
-            // per dead track — Diagnostics alone
+            // per dead track (1.22.16) — Diagnostics alone
             // left a silent picture unexplained — and the
             // record's summary is the plain selected-but-
             // no-cues verdict. Cap wording never claims no
@@ -7567,7 +8623,7 @@ internal class PlayerController(
             val capReached = cueHealAttempts >= 3
             val deadName = selected.languageName
                 ?: "selected track"
-            // Dead check: Quality/ranking remember this
+            // Dead proof: Quality/ranking remember this
             // server's language gave no cues (expires).
             recordSubtitleProof(
                 link, effectiveType,
@@ -7590,10 +8646,10 @@ internal class PlayerController(
                 showSubtitleNote(
                     "dead:${selected.key}",
                     when {
-                        args.localMode && capReached ->
+                        localMode && capReached ->
                             "Subtitles: $deadName gave none " +
                                 "in this file."
-                        args.localMode ->
+                        localMode ->
                             "Subtitles: $deadName gave none, " +
                                 "no other track in this file."
                         capReached ->
@@ -7610,7 +8666,7 @@ internal class PlayerController(
                 val attemptsBefore = cueHealAttempts
                 scope.launch {
                     com.xanyme.app.data.Diagnostics.record(
-                        args.db, activeSourceName ?: "Unknown source", "",
+                        db, activeSourceName ?: "Unknown source", "",
                         "Playing the stream",
                         if (capReached) {
                             "Verdict: selected subtitle track " +
@@ -7682,7 +8738,7 @@ internal class PlayerController(
         )
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
-                args.db, activeSourceName ?: "Unknown source", "",
+                db, activeSourceName ?: "Unknown source", "",
                 "Playing the stream",
                 "Verdict: selected subtitle track gave " +
                     "no cues — switched $fromName → $toName " +
@@ -7702,36 +8758,36 @@ internal class PlayerController(
     }
 
     suspend fun markWatched() {
-        val mid = args.mediaId ?: return
+        val mid = mediaId ?: return
         if (watchedMarked) return
         watchedMarked = true
         val now = System.currentTimeMillis()
-        val existing = args.db.library().get(mid)
+        val existing = db.library().get(mid)
         // Preserve REPEATING while episodes remain: marking
         // an episode watched must not flatten a rewatch to
         // WATCHING (sync then pushes the flattening to both
         // trackers). Finishing the last episode completes it.
-        val newWatched = maxOf(existing?.watchedEpisode ?: 0, args.episodeNumber)
+        val newWatched = maxOf(existing?.watchedEpisode ?: 0, episodeNumber)
         val status = when {
-            args.verifiedTotalEpisodes != null &&
-                newWatched >= (args.verifiedTotalEpisodes ?: 0) -> "COMPLETED"
+            verifiedTotalEpisodes != null &&
+                newWatched >= verifiedTotalEpisodes -> "COMPLETED"
             existing?.status == "REPEATING" -> "REPEATING"
             // Partial COMPLETED heals to Watching.
             existing?.status == "COMPLETED" &&
-                (existing.totalEpisodes ?: args.verifiedTotalEpisodes ?: 0) >
+                (existing.totalEpisodes ?: verifiedTotalEpisodes ?: 0) >
                 newWatched -> "WATCHING"
             existing?.status == "COMPLETED" -> "COMPLETED"
             else -> "WATCHING"
         }
         if (existing != null) {
-            LibraryStore(args.db).upsert(
+            LibraryStore(db).upsert(
                 existing.copy(
                     watchedEpisode = newWatched,
                     status = status,
                     lastWatched = now
                 )
             )
-            // Flush push now: both
+            // Flush push now (1.23.16, row 639): both
             // trackers, debounced/coalesced, deferred
             // under backoff — never waiting for a later
             // screen open that may not come.
@@ -7739,7 +8795,7 @@ internal class PlayerController(
                 .requestPush(context)
             com.xanyme.app.data.MalSync.requestPush(context)
         } else {
-            // Honest gate: not in
+            // Honest gate (1.23.16, row 643): not in
             // My List, so nothing can sync — say so
             // plainly once, never auto-add.
             playerNote = "Watched — not in My List, so " +
@@ -7750,47 +8806,47 @@ internal class PlayerController(
     }
 
     suspend fun persist(pos: Long, dur: Long) {
-        val mid = args.mediaId ?: return
+        val mid = mediaId ?: return
         if (pos <= 0) return
-        args.db.progress().upsert(
+        db.progress().upsert(
             WatchProgress(
-                key = "$mid:${args.episodeNumber}",
+                key = "$mid:$episodeNumber",
                 mediaId = mid,
-                episode = args.episodeNumber,
+                episode = episodeNumber,
                 positionMs = pos,
                 durationMs = dur
             )
         )
         // History upserts its ONE row per episode on
-        // every persist: the old session-flag
+        // every persist (1.23.17): the old session-flag
         // gate could skip the row for a whole episode
-        // while progress saved (Demon Slayer E19
+        // while progress saved (owner: Demon Slayer E19
         // "Left at 18:28" but no History), and duplicates
         // piled up per session. A blank title/cover from
         // a title-less road heals from the Library here,
         // and the DAO never lets blank erase real.
         val nowMs = System.currentTimeMillis()
         val titleBecameReal = lastHistoryTitle.isBlank() &&
-            args.title.isNotBlank()
+            title.isNotBlank()
         if (lastHistoryWriteMs == 0L || titleBecameReal ||
             nowMs - lastHistoryWriteMs >= 60_000L
         ) {
-            val libraryHeal = if (args.title.isBlank() || args.coverUrl.isNullOrBlank()) {
-                args.db.library().get(mid)
+            val libraryHeal = if (title.isBlank() || coverUrl.isNullOrBlank()) {
+                db.library().get(mid)
             } else {
                 null
             }
-            args.db.history().insert(
+            db.history().insert(
                 HistoryEntry(
                     mediaId = mid,
-                    title = args.title.ifBlank { libraryHeal?.title.orEmpty() },
-                    coverUrl = args.coverUrl?.takeIf { it.isNotBlank() }
+                    title = title.ifBlank { libraryHeal?.title.orEmpty() },
+                    coverUrl = coverUrl?.takeIf { it.isNotBlank() }
                         ?: libraryHeal?.coverUrl,
-                    episode = args.episodeNumber
+                    episode = episodeNumber
                 )
             )
             lastHistoryWriteMs = nowMs
-            lastHistoryTitle = args.title
+            lastHistoryTitle = title
         }
         // Mark watched at (Patch F3): the viewer's
         // 70/80/90/100 pick, 90 default (was fixed 92).
@@ -7807,7 +8863,7 @@ internal class PlayerController(
     // subtitles, resume place, FileProvider grants for
     // downloads, HLS refusal) lives in ExternalPlayer; here
     // is only the wiring: launch, return, progress/watched
-    // through the SAME persist/markWatched the internal
+    // through the SAME persist()/markWatched() the internal
     // player uses, so the mark-watched threshold and the
     // history/library writes are identical on both roads.
 
@@ -7833,9 +8889,10 @@ internal class PlayerController(
      * the direct/local roads and players that read it.
      * Approximate by design — never used for watched
      * thresholds (externalKnownDurationMs stays exact).
+     */
     fun externalHandoffDurationMs(): Long =
         externalKnownDurationMs().takeIf { it > 0L }
-            ?: args.episodeDurationMins
+            ?: episodeDurationMins
                 ?.takeIf { it > 0 }
                 ?.let { it.toLong() * 60_000L }
             ?: 0L
@@ -7843,10 +8900,11 @@ internal class PlayerController(
     /**
      * Park the internal player paused at [ms] after an
      * external handoff. The internal player was STOPPED for
-     * the handoff (pause kept it buffering behind
+     * the handoff (row 184: pause kept it buffering behind
      * VLC), and a stopped player ignores seek/play — so the
      * current link is re-prepared at the place, paused.
      * Without a stop this is the plain seek it always was.
+     */
     fun parkInternalAt(ms: Long) {
         positionMs = ms
         externalParked = true
@@ -7867,21 +8925,22 @@ internal class PlayerController(
     /**
      * Mark watched from an external finish. With a known
      * duration the place is saved at the end through
-     * persist (which marks watched at its threshold and
-     * logs history); without one, markWatched plus the
-     * history row persist would have written.
+     * persist() (which marks watched at its threshold and
+     * logs history); without one, markWatched() plus the
+     * history row persist() would have written.
+     */
     suspend fun markWatchedFromExternal() {
         val dur = externalKnownDurationMs()
         if (dur > 0L) {
             persist(dur, dur)
         } else {
             markWatched()
-            val mid = args.mediaId
+            val mid = mediaId
             if (mid != null) {
-                args.db.history().insert(
+                db.history().insert(
                     HistoryEntry(
-                        mediaId = mid, title = args.title,
-                        coverUrl = args.coverUrl, episode = args.episodeNumber
+                        mediaId = mid, title = title,
+                        coverUrl = coverUrl, episode = episodeNumber
                     )
                 )
             }
@@ -7897,14 +8956,15 @@ internal class PlayerController(
     }
 
     /**
-     * External-handoff Diagnostics (research round):
+     * External-handoff Diagnostics (owner research round):
      * road (proxy/direct/local), player package/activity
      * and status — NEVER a stream/proxy URL or token, so a
      * Diagnostics screenshot leaks nothing.
+     */
     fun recordExternalDiag(summary: String, detail: String) {
         scope.launch {
             com.xanyme.app.data.Diagnostics.record(
-                args.db,
+                db,
                 activeSourceName ?: "External player",
                 "",
                 "External player",
@@ -7916,12 +8976,13 @@ internal class PlayerController(
 
     /**
      * The other player came back. A reported place is saved
-     * through persist (92%+ marks watched, exactly like
+     * through persist() (92%+ marks watched, exactly like
      * watching here) and the internal player is parked
      * there, paused. A reported finish marks watched. No
      * usable report after a real watch asks the viewer;
      * a quick bounce back (chooser cancelled, wrong app)
      * just says so and keeps the saved place.
+     */
     fun handleExternalReturn(data: android.content.Intent?) {
         if (!externalAwaitingReturn) return
         externalAwaitingReturn = false
@@ -7933,7 +8994,7 @@ internal class PlayerController(
                 .segmentRequestCount() -
                 externalSegmentBaseline
         // The other player is done with the stream: the
-        // loopback proxy stops here, not later.
+        // loopback proxy (row 191) stops here, not later.
         ExternalPlayer.stopStreamProxy(context)
         // The external place supersedes the resume seek
         // still pending on the internal player (launched
@@ -7960,12 +9021,12 @@ internal class PlayerController(
                 playerOrientation(isTv, fullScreen)?.let {
                     activity.requestedOrientation = it
                 }
-                view?.let { applyPlayerSystemBars(
-                    activity, it,
+                applyPlayerSystemBars(
+                    activity, view,
                     hideBars = shouldHidePlayerSystemBars(
                         isTv, fullScreen, inPip
                     )
-                ) }
+                )
             }
         }
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
@@ -7992,7 +9053,7 @@ internal class PlayerController(
                 "completed=${returned?.completed == true} " +
                 proxyDiag
         )
-        // Return verdict: segment count no
+        // Return verdict (1.22.42): segment count no
         // longer acquits a bounce — VLC fetched
         // segments, loaded, and came back at 0:04.
         val extDur = returned?.durationMs
@@ -8000,7 +9061,7 @@ internal class PlayerController(
         val extPos = returned?.positionMs ?: 0L
         // Finished is judged inside returnVerdict at the
         // viewer's mark-watched pick (Patch F3)
-        // with elapsed sanity — a bounce
+        // with elapsed sanity (reviewer P1) — a bounce
         // reporting near the end seconds after a
         // mid-episode handoff is not a finish.
         val verdict = ExternalPlayer.returnVerdict(
@@ -8031,7 +9092,7 @@ internal class PlayerController(
             ?: positionMs.coerceAtLeast(0L)
         when (verdict) {
             ExternalPlayer.ReturnVerdict.FINISHED -> {
-                val autoNext = prefAutoplayNext && args.onNext != null &&
+                val autoNext = prefAutoplayNext && onNext != null &&
                     (playerChoice ==
                         ExternalPlayer.MODE_EXTERNAL ||
                         externalUsedThisEpisode)
@@ -8053,9 +9114,9 @@ internal class PlayerController(
                                 )
                         ) {
                             ExternalPlayer
-                                .continueExternalNext(args.mediaId)
+                                .continueExternalNext(mediaId)
                         }
-                        args.onNext?.invoke()
+                        onNext?.invoke()
                     }
                 }
             }
@@ -8102,7 +9163,16 @@ internal class PlayerController(
             scope.launch { seekGate.claim(1_500L) }
         }
     }
-    lateinit var externalLauncher: androidx.activity.result.ActivityResultLauncher<android.content.Intent>
+
+    val externalLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        // Result code is deliberately ignored: several
+        // players report CANCELED even after a full watch,
+        // and some report OK with no place. The extras are
+        // the evidence; no extras takes the ask path.
+        handleExternalReturn(result.data)
+    }
 
     /**
      * A handoff really cannot happen: plain message, proxy
@@ -8110,6 +9180,7 @@ internal class PlayerController(
      * "Play in Xanyme" works. Only real failures land here
      * (no handler on any rung, launch refused twice, stream
      * refused its check) — never a picker cancel.
+     */
     fun externalBlocked(
         message: String,
         resumeMs: Long,
@@ -8119,7 +9190,7 @@ internal class PlayerController(
         externalPreparing = false
         externalPickerChoices = null
         externalPendingLink = null
-        // Parked paused (P1, ): a blocked
+        // Parked paused (P1, 1.22.40): a blocked
         // handoff must not let a retry/stall effect
         // prepare(play = true) resurrect playback
         // behind the message. Explicit Play clears
@@ -8143,6 +9214,7 @@ internal class PlayerController(
      * refused (app disabled/removed between lookup and
      * pick), one implicit retry rides before any error:
      * internal fallback is only after that real failure.
+     */
     fun performExternalLaunch(
         intent: android.content.Intent,
         proxied: Boolean,
@@ -8241,14 +9313,14 @@ internal class PlayerController(
     }
 
     /** Picker cancelled: not a failure — no error dialog,
-     * no auto-play. Proxy stops, internal is re-prepared
-     * paused at the place, one plain note. */
+     *  no auto-play. Proxy stops, internal is re-prepared
+     *  paused at the place, one plain note. */
     fun cancelExternalPicker() {
         if (externalPickerChoices == null) return
         externalPickerChoices = null
         externalPendingLink = null
         ExternalPlayer.stopStreamProxy(context)
-        // Parked paused (P1, ): cancel means
+        // Parked paused (P1, 1.22.40): cancel means
         // "press play to watch here" — no retry effect
         // may autoplay behind that note.
         externalParked = true
@@ -8273,6 +9345,7 @@ internal class PlayerController(
      * shape all depend on which player was picked, so
      * prepare runs here — never before the pick, and no
      * proxy is held while the picker is open.
+     */
     fun prepareAndLaunchExternal(
         choice: ExternalPlayer.PlayerChoice,
         rememberPick: Boolean,
@@ -8289,7 +9362,7 @@ internal class PlayerController(
         val prepareToken = ++externalPrepareToken
         scope.launch {
             val launch = try {
-                if (args.localMode) {
+                if (localMode) {
                     ExternalPlayer.localIntent(
                         context, link, displayTitle,
                         resumeMs, subLang,
@@ -8303,17 +9376,17 @@ internal class PlayerController(
                         targetPackage = choice.packageName,
                         durationMs = externalHandoffDurationMs(),
                         // Dub pick must not play original
-                        // audio in VLC: the dub
+                        // audio in VLC (1.22.34): the dub
                         // language rides so the proxied
                         // master promotes that audio
                         // rendition to DEFAULT.
                         // Changed audio language rides
-                        // for EVERY type (changed-
+                        // for EVERY type (owner: changed-
                         // language audio in VLC): manual
                         // pick first, else the Settings
                         // preference; the proxied master
                         // promotes that rendition.
-                        // Exact chosen audio:
+                        // Exact chosen audio (1.22.42):
                         // the separate-audio pick itself,
                         // else the manual embedded
                         // language, else the preference.
@@ -8344,7 +9417,7 @@ internal class PlayerController(
                 )
             }
             if (prepareToken != externalPrepareToken) {
-                // Stale prepare: a NEWER prepare
+                // Stale prepare (1.22.34): a NEWER prepare
                 // (or a source switch) owns the proxy now.
                 // Stopping it here killed the newer
                 // handoff's stream. Ownership: only the
@@ -8394,7 +9467,7 @@ internal class PlayerController(
                                 context, launch.intent, isTv
                             ),
                         choice = choice,
-                        localFile = args.localMode,
+                        localFile = localMode,
                         sourceKey = sourceKey,
                         diagNote = launch.diagNote
                     )
@@ -8402,7 +9475,7 @@ internal class PlayerController(
             }
             } catch (t: Throwable) {
                 // Launch-completion throw must not strand
-                // awaiting/preparing (fix).
+                // awaiting/preparing (reviewer fix).
                 externalPreparing = false
                 externalAwaitingReturn = false
                 externalBlocked(
@@ -8417,7 +9490,7 @@ internal class PlayerController(
 
     /**
      * Launch the other player for the current link.
-     * Modes, exactly: External player = remembered
+     * Modes, exactly (owner): External player = remembered
      * player opens directly, never asks (first pick asks
      * once, then remembers; Forget/change in Settings
      * only). Ask every time = picker on every play, picks
@@ -8426,18 +9499,19 @@ internal class PlayerController(
      * exception). A scoped bounce failure for the
      * remembered player on THIS source shows the picker
      * for this source without forgetting it globally.
+     */
     fun launchExternalPlayerInner(
         fromStart: Boolean,
         forcePicker: Boolean = false,
         resumeOverrideMs: Long? = null
     ) {
         if (externalPreparing || externalPickerChoices != null) {
-            // One tap = one launch: duplicate
+            // One tap = one launch (1.22.41): duplicate
             // taps while a handoff is resolving/launching
             // are ignored VISIBLY, never silently — the
             // changed-server road takes seconds (proxy
             // preflight on an uncached server) and the
-            // user tapped again because nothing showed.
+            // owner tapped again because nothing showed.
             playerNote = "Opening in the other player…"
             controlsVisible = true
             return
@@ -8449,17 +9523,17 @@ internal class PlayerController(
         playerNote = "Opening in the other player…"
         controlsVisible = true
         // Opening must be VISIBLE from the first tap
-        // : the settings panel covered it, so
+        // (1.22.42): the settings panel covered it, so
         // a changed-server handoff read as a dead tap
         // and earned repeat taps.
         settingsOpen = false
         sourcesOpen = false
         externalUsedThisEpisode = true
         externalParked = false
-        // User: external must let him select Hard/Soft/Dub
+        // Owner: external must let him select Hard/Soft/Dub
         // first. When this episode carries more than one
         // type, ask before any player opens.
-        // user: no messy double options. Full
+        // 1.22.36 owner: no messy double options. Full
         // stream goes to VLC; audio/subtitle/quality are
         // selected inside VLC. One clean player confirm.
         val link = videos.getOrNull(currentIndex)
@@ -8486,7 +9560,7 @@ internal class PlayerController(
             return
         }
         // Separate audio rides the proxy master as audio
-        // renditions — never refused, never silent.
+        // renditions (1.22.36) — never refused, never silent.
         if (!ExternalPlayer.hasAnyVideoPlayer(context)) {
             blocked(
                 "No other video player app found on this " +
@@ -8495,10 +9569,10 @@ internal class PlayerController(
             )
             return
         }
-        val displayTitle = if (args.title.isNotBlank()) {
-            "${args.title} — ${args.episodeLabel}"
+        val displayTitle = if (title.isNotBlank()) {
+            "$title — $episodeLabel"
         } else {
-            args.episodeLabel
+            episodeLabel
         }
         val externalLink = if (subPref == "off" ||
             subtitleIntentOff()
@@ -8537,11 +9611,11 @@ internal class PlayerController(
                     ?: ""
             }
         }
-        val sourceKey = activeSourceName ?: args.sourceName
+        val sourceKey = activeSourceName ?: sourceName
             ?: com.xanyme.app.data.ExternalStreamProxy
                 .hostOf(externalLink.url)
             ?: "unknown"
-        // Handoff shape evidence: resume place
+        // Handoff shape evidence (1.22.41): resume place
         // + track counts only — never a URL or token.
         recordExternalDiag(
             "External handoff: resumeMs=$resumeMs",
@@ -8557,7 +9631,7 @@ internal class PlayerController(
         )
         // Probe shape only: choices are resolved before
         // prepare so the road fits the chosen player.
-        val probe = if (args.localMode) {
+        val probe = if (localMode) {
             ExternalPlayer.localIntent(
                 context, externalLink, displayTitle,
                 resumeMs, externalSubLang
@@ -8573,7 +9647,7 @@ internal class PlayerController(
         }
         val probeIntent =
             (probe as ExternalPlayer.Launch.Ready).intent
-        val isHls = !args.localMode &&
+        val isHls = !localMode &&
             ExternalPlayer.isHlsStream(externalLink)
         val choices = ExternalPlayer.playerChoices(
             context, probeIntent, isHls = isHls
@@ -8644,7 +9718,7 @@ internal class PlayerController(
     }
 
     /**
-     * Duplicate-guard wrapper (fix): the
+     * Duplicate-guard wrapper (reviewer fix): the
      * inner road sets externalPreparing=true, then
      * probes/choices/stop run synchronously — any
      * throw there stranded the guard true forever
@@ -8652,6 +9726,7 @@ internal class PlayerController(
      * wrapper clears the guard on a synchronous
      * failure; an async prepare already launched
      * owns the guard itself.
+     */
     fun launchExternalPlayer(
         fromStart: Boolean,
         forcePicker: Boolean = false,
@@ -8674,39 +9749,2257 @@ internal class PlayerController(
         }
     }
 
-    // Skip times (Part B; REWORKED — the player
+    // Resolve-stage failover owed an external launch (see
+    // tryNextSource): perform it now that the launcher and
+    // the new link set both exist.
+    LaunchedEffect(externalLaunchPending) {
+        if (externalLaunchPending) {
+            externalLaunchPending = false
+            launchExternalPlayer(fromStart = true)
+        }
+    }
+
+    // Picker cancel asked from the back chain (declared
+    // before the picker functions): perform the restore.
+    LaunchedEffect(externalPickerCancelTick) {
+        if (externalPickerCancelTick > 0) {
+            cancelExternalPicker()
+        }
+    }
+
+    // The caller's source name arrives asynchronously (the AniList
+    // road observes it when the loader resolves); adopt it until a
+    // failover replaces it locally.
+    LaunchedEffect(sourceName) {
+        if (sourceName != null && activeSourceName == null) {
+            activeSourceName = sourceName
+        }
+    }
+
+    // Skip times (1.3.0, Part B; REWORKED 1.5.0 — the player
     // audit convicted the shipped wiring on three breaks):
-    // 1. THE FETCH SENT NO DURATION. It fired at episode open
-    // with durationSec = 0.0, so `episodeLength` was never
-    // appended — and AniSkip answers that exact request
-    // shape with HTTP 400 (reproduced live at audit time),
-    // so no interval ever arrived, on either road. The fetch
-    // now waits until the stream's real duration is known
-    // and always sends it (the request builder is pure and
-    // contract-tested; the API also picks the release
-    // variant server-side from the length sent).
-    // 2. THE SOURCE ROAD HAD NO IDENTITY. mediaId is null for
-    // an unpaired source-road play, so the fetch never even
-    // fired. Identity now resolves in order: the AniList id
-    // the caller carried (SessionPlayerScreen already
-    // prefers the manual pairing's id), else the exact-title
-    // resolution Add-to-Library uses — an AniList search
-    // whose english/romaji/native title EQUALS this show's
-    // title. The loose first-result fallback Add-to-Library
-    // tolerates is NOT used here: a wrong MAL id would fetch
-    // another show's timestamps, and the length gate is a
-    // second line of defence, not a licence to guess. No
-    // confident identity → no fetch → no pill, ever.
-    // 3. The pill composed only inside the awake chrome — see
-    // its own layer at the controls, below.
+    //
+    //  1. THE FETCH SENT NO DURATION. It fired at episode open
+    //     with durationSec = 0.0, so `episodeLength` was never
+    //     appended — and AniSkip answers that exact request
+    //     shape with HTTP 400 (reproduced live at audit time),
+    //     so no interval ever arrived, on either road. The fetch
+    //     now waits until the stream's real duration is known
+    //     and always sends it (the request builder is pure and
+    //     contract-tested; the API also picks the release
+    //     variant server-side from the length sent).
+    //  2. THE SOURCE ROAD HAD NO IDENTITY. mediaId is null for
+    //     an unpaired source-road play, so the fetch never even
+    //     fired. Identity now resolves in order: the AniList id
+    //     the caller carried (SessionPlayerScreen already
+    //     prefers the manual pairing's id), else the exact-title
+    //     resolution Add-to-Library uses — an AniList search
+    //     whose english/romaji/native title EQUALS this show's
+    //     title. The loose first-result fallback Add-to-Library
+    //     tolerates is NOT used here: a wrong MAL id would fetch
+    //     another show's timestamps, and the length gate is a
+    //     second line of defence, not a licence to guess. No
+    //     confident identity → no fetch → no pill, ever.
+    //  3. The pill composed only inside the awake chrome — see
+    //     its own layer at the controls, below.
+    //
     // Every absence stays silent: no button, no error, playback
     // untouched. One line per episode lands in Diagnostics so
     // coverage is reportable in plain words.
-    var skipMalId by  mutableStateOf<Int?>(null)
+    var skipMalId by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(mediaId, title) {
+        skipMalId = null
+        val mid = mediaId
+        if (mid != null && mid > 0) {
+            skipMalId = try {
+                AniListApi.mediaById(mid)?.idMal
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                null
+            }
+        }
+        if (skipMalId == null) {
+            val t = title.trim()
+            if (t.isNotEmpty()) {
+                val results = try {
+                    AniListApi.search(t, 1, 10).first
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t2: Throwable) {
+                    emptyList()
+                }
+                skipMalId = results.firstOrNull {
+                    it.title?.english.equals(t, ignoreCase = true) ||
+                        it.title?.romaji.equals(t, ignoreCase = true) ||
+                        it.title?.native.equals(t, ignoreCase = true)
+                }?.idMal
+            }
+        }
+    }
+    var skipFetchedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(skipMalId, episodeNumber, durationMs) {
+        val malId = skipMalId ?: return@LaunchedEffect
+        // The duration gate (break 1): no fetch until the real
+        // duration exists. durationMs lands once per stream, so
+        // this fires the fetch exactly when it first becomes
+        // known; the key guard keeps later ticks from refiring.
+        if (durationMs <= 0L) return@LaunchedEffect
+        // 1.22.13: the key carries a 5-second duration bucket.
+        // A source/quality switch can change the cut (preview
+        // or not) and its duration; the old mal:episode key
+        // never refetched, so the first cut's timestamps were
+        // matched against the new cut and Skip landed mid-song.
+        // The old raw stays until the new answer lands (the
+        // match gate re-checks it against the new duration).
+        val key = "$malId:$episodeNumber:${durationMs / 5000L}"
+        if (skipFetchedKey == key) return@LaunchedEffect
+        skipFetchedKey = key
+        when (val out = com.xanyme.app.data.SkipTimes.fetch(malId, episodeNumber, durationMs / 1000.0)) {
+            is com.xanyme.app.data.SkipTimes.Fetch.Found -> {
+                skipRaw = out.raw
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: found ${out.raw.size} for episode $episodeNumber",
+                    "AniSkip returned ${out.raw.size} interval(s) for MAL $malId episode $episodeNumber; " +
+                        "each is length-matched against the real stream duration before any button shows."
+                )
+            }
+            com.xanyme.app.data.SkipTimes.Fetch.None -> {
+                skipRaw = emptyList()
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: none for episode $episodeNumber",
+                    "AniSkip has no community skip times for MAL $malId episode $episodeNumber."
+                )
+            }
+            com.xanyme.app.data.SkipTimes.Fetch.Unreachable ->
+                com.xanyme.app.data.Diagnostics.record(
+                    db, "AniSkip", malId.toString(), "Skip times",
+                    "Skip times: couldn't reach the service",
+                    "The AniSkip lookup for MAL $malId episode $episodeNumber failed or timed out; playback is unaffected."
+                )
+        }
+    }
 
-    var skipFetchedKey by  mutableStateOf<String?>(null)
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(
+                playWhenReady: Boolean,
+                reason: Int
+            ) {
+                playIntent = playWhenReady
+                // Explicit viewer pause/play only.
+                if (reason ==
+                    androidx.media3.common.Player
+                        .PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+                ) {
+                    explicitUserPaused = !playWhenReady
+                }
+            }
 
-    var subtitleCoverUp: Boolean = false
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+                if (playing) externalParked = false
+                if (!playing) {
+                    val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                    val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
+                    scope.launch { persist(pos, dur) }
+                }
+            }
+
+            override fun onCues(
+                cueGroup: androidx.media3.common.text.CueGroup
+            ) {
+                // Cue proof (1.22.15, row 128): any real cue
+                // clears the selected track forever — the
+                // heal only ever fires on zero cues.
+                if (cueGroup.cues.isNotEmpty()) {
+                    playerTextTracks(tracks)
+                        .firstOrNull { it.selected }
+                        ?.let { selectedTrack ->
+                            if (cueSeenTrackKey != selectedTrack.key) {
+                                cueSeenTrackKey = selectedTrack.key
+                                // Proven proof: this server's
+                                // language actually produced
+                                // cues — Quality may say so.
+                                videos.getOrNull(currentIndex)
+                                    ?.let { link ->
+                                        recordSubtitleProof(
+                                            link,
+                                            currentEffectiveSubType(
+                                                link, tracks
+                                            ),
+                                            selectedTrack
+                                                .languageName ?: "",
+                                            "proven"
+                                        )
+                                        if (selectedTrack.external) {
+                                            val extIdx =
+                                                selectedTrack.format.id
+                                                    ?.removePrefix(
+                                                        "external:"
+                                                    )
+                                                    ?.toIntOrNull()
+                                            if (extIdx != null) {
+                                                subtitleFormatProvedKeys =
+                                                    subtitleFormatProvedKeys +
+                                                        "${link.url}|$extIdx"
+                                            }
+                                        }
+                                    }
+                            }
+                        }
+                }
+            }
+
+            override fun onTracksChanged(newTracks: Tracks) {
+                tracks = newTracks
+                // The persisted subtitle choice applies once per
+                // prepared item AND per text-track set
+                // (prepare() resets the key; 1.22.13: a dub
+                // stream whose text rendition lands in a later
+                // Tracks update re-applies instead of staying
+                // subtitle-less — see subtitleApplyKey).
+                val link = videos.getOrNull(currentIndex)
+                val itemKey = link?.let { "${it.url}#$currentIndex" }
+                val subKey = subtitleApplyKey(link, currentIndex, newTracks)
+                val noTextSelected = newTracks.groups
+                    .filter { it.type == C.TRACK_TYPE_TEXT }
+                    .none { g ->
+                        (0 until g.length).any { g.isTrackSelected(it) }
+                    }
+                if (subKey != null && (appliedSubPrefKey != subKey ||
+                    (noTextSelected && subPref != "off" &&
+                        // Effective-hard suppression, the
+                        // same truth applySubtitlePref reads.
+                        (link == null ||
+                            currentEffectiveSubType(
+                                link, newTracks
+                            ) != "hard") &&
+                        newTracks.groups.any { g ->
+                            g.type == C.TRACK_TYPE_TEXT &&
+                                (0 until g.length).any {
+                                    g.isTrackSupported(it)
+                                }
+                        }))
+                ) {
+                    if (appliedSubPrefKey == subKey) {
+                        subHealAttempts++
+                    } else {
+                        subHealAttempts = 0
+                    }
+                    appliedSubPrefKey = subKey
+                    applySubtitlePref(newTracks)
+                }
+                // Text tracks per play in Diagnostics (row
+                // 128): recorded from the stream's own list,
+                // before and after the preference lands.
+                recordTextTracks(newTracks, link)
+                // Fast stated-subtitle-file check (content
+                // sniff / dead-file fallback); once per file,
+                // Off/hard never check.
+                link?.let { maybeSniffSubtitleFile(it, newTracks) }
+                // Explicit audio selection (1.1.8): if the track
+                // selector left NOTHING selected in the audio
+                // groups — a heuristic miss some muxes trigger —
+                // pin the first track of the first audio group
+                // ourselves instead of playing in silence. Runs
+                // once per prepared item; a viewer's own pick in
+                // the settings sheet (an override) is respected
+                // because a selected track then exists.
+                // Tracks unconditional, preferred waits
+                // briefly: re-apply when the audio
+                // rendition set grows (a preferred/memory
+                // language landing in a later Tracks
+                // update still wins); empty groups never
+                // mark applied.
+                val audioGroupsNow = newTracks.groups
+                    .filter { it.type == C.TRACK_TYPE_AUDIO }
+                // The key carries label + support, not
+                // language alone: a same-language set
+                // that gains a supported track (or loses
+                // one) is a new set and re-applies.
+                val audioKey = itemKey?.let {
+                    it + "|intent:" + audioIntentRevision +
+                        "|" + audioGroupsNow.joinToString(",") { g ->
+                        g.mediaTrackGroup.id + ":" + (0 until g.length).joinToString("/") { t ->
+                            val fmt = g.getTrackFormat(t)
+                            (fmt.language ?: "") + ":" +
+                                (fmt.label ?: "") +
+                                if (g.isTrackSupported(t)) {
+                                    "+"
+                                } else {
+                                    "-"
+                                }
+                        }
+                    }
+                }
+                if (audioKey != null &&
+                    audioGroupsNow.isNotEmpty() &&
+                    appliedAudioKey != audioKey
+                ) {
+                    // NOT claimed here: the key is claimed
+                    // at the end only when a supported
+                    // audio track is actually selected.
+                    // Claiming on the first Tracks update
+                    // locked in silence when that update's
+                    // tracks were unsupported/unselected
+                    // and no later update could heal it.
+                    var audioOverrideApplied = false
+                    var audioRepreparing = false
+                    val audioGroups = audioGroupsNow
+                    // Per-show audio memory (1.2.0, hygiene R5)
+                    // applies before the pin-first heuristic: the
+                    // viewer's remembered choice for THIS show wins.
+                    // "ext:<lang>" re-picks the separate-file audio
+                    // by language; "lang:<code>" overrides to the
+                    // embedded track of that language; "orig" is
+                    // the video's own audio (nothing to do).
+                    val explicitServerSwitch = typedAudioIntent is AudioIntent.ExplicitDub ||
+                        typedAudioIntent is AudioIntent.ExplicitSub
+                    val audioMemory = if (explicitServerSwitch || manualAudioThisSession) null
+                        else showAudioKey?.let { prefs.getString(it, null) }
+                    var memoryApplied = false
+                    var memorySelectedLang: String? = null
+                    if (audioMemory != null && audioMemory != "orig") {
+                        if (audioMemory.startsWith("ext:") && link != null) {
+                            val lang = audioMemory.removePrefix("ext:")
+                            val idx = link.audioUrls.indexOfFirst { languageMatches(lang, it.first) }
+                            if (idx >= 0 && audioPick != idx) {
+                                audioPick = idx
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                audioRepreparing = true
+                                prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
+                                memoryApplied = true
+                                memorySelectedLang = lang
+                            } else if (idx >= 0) {
+                                memoryApplied = true
+                                memorySelectedLang = lang
+                            }
+                        } else if (audioMemory.startsWith("lang:")) {
+                            val lang = audioMemory.removePrefix("lang:")
+                            for (g in audioGroups) {
+                                var hit = -1
+                                for (t in 0 until g.length) {
+                                    val fmt = g.getTrackFormat(t)
+                                    // Supported only: pinning an
+                                    // unsupported remembered track
+                                    // is silence with a claim on
+                                    // it; fall through to the
+                                    // never-silent pin instead.
+                                    if (g.isTrackSupported(t) && (languageMatches(lang, fmt.language) || languageMatches(lang, fmt.label))) {
+                                        hit = t
+                                        break
+                                    }
+                                }
+                                if (hit >= 0) {
+                                    exoPlayer.trackSelectionParameters =
+                                        exoPlayer.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
+                                            )
+                                            .build()
+                                    audioOverrideApplied = true
+                                    memoryApplied = true
+                                    memorySelectedLang = lang
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    // Preferred audio language (1.3.0, C5): only
+                    // when this show has NO audio memory at all —
+                    // a stored choice for the show (even "orig")
+                    // outranks the Settings preference outright.
+                    // The source's separate dub files are matched
+                    // by the language the source itself named;
+                    // embedded tracks by their declared language
+                    // or label. No match → the heuristic below,
+                    // unchanged. A merged dub that turns out
+                    // unplayable still falls back to the video's
+                    // own audio on its own (the 1.1.6 machinery),
+                    // so preferring a dub at start is safe.
+                    var prefApplied = false
+                    var prefSelectedLang: String? = null
+                    // The intent's recorded audio is per-show
+                    // memory too: it leads when the per-show
+                    // key has none, and a remembered "orig"
+                    // blocks the Settings preference outright
+                    // (failover/FORCE_HLS re-prepares land
+                    // here and must re-apply, never erase).
+                    val wantedAudioLang =
+                        wantedAudioLanguage(
+                            manualAudioThisSession,
+                            manualAudioLang,
+                            playbackIntent?.audioLang,
+                            prefAudioLang,
+                            typedAudioIntent
+                        )
+                    if (!memoryApplied &&
+                        (audioMemory == null ||
+                            manualAudioThisSession) &&
+                        wantedAudioLang.isNotBlank() &&
+                        link != null
+                    ) {
+                        val extIdx = link.audioUrls
+                            .indexOfFirst { languageMatches(wantedAudioLang, it.first) }
+                        if (extIdx >= 0) {
+                            if (audioPick != extIdx) {
+                                audioPick = extIdx
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                audioRepreparing = true
+                                prepare(link, maxOf(exoPlayer.currentPosition.coerceAtLeast(0L), pendingSeekMs), exoPlayer.playWhenReady)
+                            }
+                            prefApplied = true
+                            prefSelectedLang =
+                                link.audioUrls[extIdx].first
+                        } else {
+                            for (g in audioGroups) {
+                                var hit = -1
+                                for (t in 0 until g.length) {
+                                    val fmt = g.getTrackFormat(t)
+                                    // Supported only, as memory
+                                    // above: an unsupported
+                                    // preferred track must not
+                                    // claim the item silent.
+                                    if (g.isTrackSupported(t) &&
+                                        (languageMatches(wantedAudioLang, fmt.language) ||
+                                            languageMatches(wantedAudioLang, fmt.label))
+                                    ) {
+                                        hit = t
+                                        break
+                                    }
+                                }
+                                if (hit >= 0) {
+                                    exoPlayer.trackSelectionParameters =
+                                        exoPlayer.trackSelectionParameters.buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
+                                            )
+                                            .build()
+                                    audioOverrideApplied = true
+                                    prefApplied = true
+                                    prefSelectedLang =
+                                        g.getTrackFormat(hit).language
+                                            ?: g.getTrackFormat(hit).label
+                                    break
+                                }
+                            }
+                        }
+                    }
+                    // Manual "original" re-apply (second-
+                    // review P2): after a reattach the
+                    // stale override is cleared, so pin
+                    // the original embedded track by name
+                    // again — the selector's auto pick
+                    // must not land on a dub the viewer
+                    // already refused by hand.
+                    if (!memoryApplied && !prefApplied &&
+                        manualAudioThisSession &&
+                        manualAudioLang == "orig" &&
+                        audioPick < 0
+                    ) {
+                        val embedded = mutableListOf<
+                            Triple<Tracks.Group, Int, String>>()
+                        var selectedPos = -1
+                        for (g in audioGroups) {
+                            for (t in 0 until g.length) {
+                                if (!g.isTrackSupported(t)) {
+                                    continue
+                                }
+                                val fmt = g.getTrackFormat(t)
+                                if (g.isTrackSelected(t)) {
+                                    selectedPos = embedded.size
+                                }
+                                embedded += Triple(
+                                    g, t,
+                                    listOfNotNull(
+                                        fmt.language, fmt.label
+                                    ).joinToString(" ")
+                                )
+                            }
+                        }
+                        val pos = originalAudioPickIndex(
+                            embedded.map { it.third }
+                        )
+                        if (pos >= 0 && pos != selectedPos) {
+                            val (g, t, _) = embedded[pos]
+                            audioOverrideApplied = true
+                            exoPlayer.trackSelectionParameters =
+                                exoPlayer
+                                    .trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(
+                                        C.TRACK_TYPE_AUDIO, false
+                                    )
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(
+                                            g.mediaTrackGroup,
+                                            listOf(t)
+                                        )
+                                    )
+                                    .build()
+                        }
+                    }
+                    // Server-label intent (fresh-review fix,
+                    // label = playback): a picked Dub server
+                    // plays its dub track, a picked Soft/Hard
+                    // server returns to the original audio.
+                    // Precedence: a manual Audio-menu pick
+                    // this session and per-show memory /
+                    // preferred language win over the
+                    // Soft/Hard return; an explicit Dub pick
+                    // still beats an "orig" memory. Consumed
+                    // once per prepared item; re-prepare paths
+                    // clear it first so it can never loop.
+                    var intentApplied = false
+                    val intent = serverAudioIntent
+                    if (intent != null && link != null) {
+                        val embedded = mutableListOf<
+                            Triple<Tracks.Group, Int, String>>()
+                        val embeddedSelected = mutableSetOf<Int>()
+                        for (g in audioGroups) {
+                            for (t in 0 until g.length) {
+                                if (!g.isTrackSupported(t)) continue
+                                val fmt = g.getTrackFormat(t)
+                                if (g.isTrackSelected(t)) {
+                                    embeddedSelected += embedded.size
+                                }
+                                embedded += Triple(
+                                    g, t,
+                                    listOfNotNull(fmt.language, fmt.label)
+                                        .joinToString(" ")
+                                )
+                            }
+                        }
+                        fun overrideEmbedded(pos: Int) {
+                            val (g, t, _) = embedded[pos]
+                            audioOverrideApplied = true
+                            exoPlayer.trackSelectionParameters =
+                                exoPlayer.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(
+                                        C.TRACK_TYPE_AUDIO, false
+                                    )
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(
+                                            g.mediaTrackGroup, listOf(t)
+                                        )
+                                    )
+                                    .build()
+                        }
+                        val preferredLangs = listOfNotNull(
+                            manualAudioLang?.takeIf { it != "orig" },
+                            audioMemory
+                                ?.removePrefix("ext:")
+                                ?.removePrefix("lang:")
+                                ?.takeIf {
+                                    it.isNotBlank() && it != "orig"
+                                },
+                            prefAudioLang.takeIf { it.isNotBlank() }
+                        )
+                        val memoryOrPrefLang =
+                            memorySelectedLang ?: prefSelectedLang
+                        val memoryOrPrefIsDub = memoryOrPrefLang
+                            ?.let { audioTrackIsDub(it) } == true
+                        when (intent) {
+                            "dub" -> {
+                                val extDubPlaying = audioPick >= 0 &&
+                                    link.audioUrls
+                                        .getOrNull(audioPick)
+                                        ?.let { audioTrackIsDub(it.first) } ==
+                                    true
+                                if (extDubPlaying || memoryOrPrefIsDub) {
+                                    intentApplied = true
+                                } else {
+                                    val extIdx = dubAudioPickIndex(
+                                        link.audioUrls.map { it.first },
+                                        preferredLangs
+                                    )
+                                    if (extIdx >= 0) {
+                                        if (audioPick != extIdx) {
+                                            audioPick = extIdx
+                                            mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                            serverAudioIntent = null
+                                            audioRepreparing = true
+                                            prepare(
+                                                link,
+                                                maxOf(
+                                                    exoPlayer
+                                                        .currentPosition
+                                                        .coerceAtLeast(0L),
+                                                    pendingSeekMs
+                                                ),
+                                                exoPlayer.playWhenReady
+                                            )
+                                        }
+                                        intentApplied = true
+                                    } else {
+                                        val pos = dubAudioPickIndex(
+                                            embedded.map { it.third },
+                                            preferredLangs
+                                        )
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    }
+                                }
+                            }
+                            "original" -> when {
+                                manualAudioThisSession -> {
+                                    val manual = manualAudioLang
+                                    if (manual != null &&
+                                        manual != "orig" &&
+                                        audioPick < 0
+                                    ) {
+                                        val pos = embedded
+                                            .indexOfFirst {
+                                                languageMatches(
+                                                    manual, it.third
+                                                )
+                                            }
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    } else if (manual == "orig") {
+                                        val pos =
+                                            originalAudioPickIndex(
+                                                embedded.map { it.third }
+                                            )
+                                        if (pos >= 0) {
+                                            overrideEmbedded(pos)
+                                            intentApplied = true
+                                        }
+                                    } else {
+                                        // Manual separate-file dub
+                                        // preserved by language at
+                                        // pick time.
+                                        intentApplied = audioPick >= 0
+                                    }
+                                }
+                                memoryApplied || prefApplied -> {
+                                    // Per-show memory / preferred
+                                    // language wins over the
+                                    // Soft/Hard return.
+                                    intentApplied = true
+                                }
+                                audioPick >= 0 && embedded.size > 1 -> {
+                                    audioPick = -1
+                                    serverAudioIntent = null
+                                    audioRepreparing = true
+                                    prepare(
+                                        link,
+                                        maxOf(
+                                            exoPlayer.currentPosition
+                                                .coerceAtLeast(0L),
+                                            pendingSeekMs
+                                        ),
+                                        exoPlayer.playWhenReady
+                                    )
+                                    intentApplied = true
+                                }
+                                audioPick >= 0 -> {
+                                    // Separate audio is the only
+                                    // audio: keep it, never silent.
+                                    intentApplied = true
+                                }
+                                else -> {
+                                    // Selector landed on a dub
+                                    // track by default: return
+                                    // to the named original.
+                                    val pos = originalAudioPickIndex(
+                                        embedded.map { it.third }
+                                    )
+                                    val selectedIsDub =
+                                        embeddedSelected.any {
+                                            audioTrackIsDub(
+                                                embedded[it].third
+                                            )
+                                        }
+                                    if (pos >= 0 && selectedIsDub) {
+                                        overrideEmbedded(pos)
+                                        intentApplied = true
+                                    }
+                                }
+                            }
+                        }
+                        if (serverAudioIntent == intent) {
+                            serverAudioIntent = null
+                        }
+                    }
+                    // Exactly one sound at start (owner:
+                    // AnimeX/AniSnatch): none selected
+                    // pins the first supported track —
+                    // never silence, whatever memory /
+                    // preference / intent applied — and
+                    // several selected (merged separate
+                    // audio beside the video's own)
+                    // collapses to one, the picked
+                    // separate file winning when merged.
+                    val selectedAudio = mutableListOf<
+                        Pair<Tracks.Group, Int>>()
+                    for (g in audioGroups) {
+                        for (t in 0 until g.length) {
+                            if (g.isTrackSelected(t)) {
+                                selectedAudio += g to t
+                            }
+                        }
+                    }
+                    // Never silent: no SUPPORTED track
+                    // selected (none selected, or only an
+                    // unsupported one) pins the first
+                    // supported track. This includes the
+                    // merged-separate-file shape
+                    // (audioPick >= 0) when the merged
+                    // track is absent/unsupported in this
+                    // item — the old audioPick gate assumed
+                    // the merged file would land and left
+                    // those servers silent. Gated strictly
+                    // behind nothing-supported-selected,
+                    // and never over an override or a
+                    // re-prepare this same pass just made
+                    // (memory / preference / Dub intent /
+                    // manual original all land first; the
+                    // next Tracks update then claims).
+                    val supportedSelected = selectedAudio
+                        .any { (g, t) -> g.isTrackSupported(t) }
+                    if (!supportedSelected &&
+                        !audioOverrideApplied &&
+                        !audioRepreparing
+                    ) {
+                        // A merged separate file that DID
+                        // land supported (just unselected)
+                        // wins the pin by its language —
+                        // Dub intent is never traded for
+                        // the embedded track when the dub
+                        // itself can play.
+                        val mergedLang = if (audioPick >= 0) {
+                            link?.audioUrls
+                                ?.getOrNull(audioPick)?.first
+                        } else {
+                            null
+                        }
+                        val supportedTracks = audioGroups
+                            .flatMap { g ->
+                                (0 until g.length)
+                                    .filter {
+                                        g.isTrackSupported(it)
+                                    }.map { g to it }
+                            }
+                        val firstSupported = supportedTracks
+                            .firstOrNull { (g, t) ->
+                                mergedLang != null &&
+                                    (languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t)
+                                            .language
+                                    ) || languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).label
+                                    ))
+                            } ?: supportedTracks.firstOrNull()
+                        if (firstSupported != null) {
+                            exoPlayer.trackSelectionParameters =
+                                exoPlayer.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                    .setOverrideForType(
+                                        TrackSelectionOverride(
+                                            firstSupported.first.mediaTrackGroup,
+                                            listOf(firstSupported.second)
+                                        )
+                                    )
+                                    .build()
+                            val pinnedMerged = mergedLang !=
+                                null && (languageMatches(
+                                    mergedLang,
+                                    firstSupported.first
+                                        .getTrackFormat(
+                                            firstSupported.second
+                                        ).language
+                                ) || languageMatches(
+                                    mergedLang,
+                                    firstSupported.first
+                                        .getTrackFormat(
+                                            firstSupported.second
+                                        ).label
+                                ))
+                            if (audioPick >= 0 &&
+                                !pinnedMerged
+                            ) {
+                                playerNote =
+                                    "That audio didn't load — " +
+                                        "playing the video's " +
+                                        "own audio"
+                            }
+                        }
+                    } else if (selectedAudio.size > 1) {
+                        val mergedLang = if (audioPick >= 0) {
+                            link?.audioUrls
+                                ?.getOrNull(audioPick)?.first
+                        } else {
+                            null
+                        }
+                        val keep = selectedAudio
+                            .firstOrNull { (g, t) ->
+                                g.isTrackSupported(t) &&
+                                    mergedLang != null &&
+                                    (languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).language
+                                    ) || languageMatches(
+                                        mergedLang,
+                                        g.getTrackFormat(t).label
+                                    ))
+                            } ?: selectedAudio.firstOrNull {
+                                (g, t) -> g.isTrackSupported(t)
+                            } ?: selectedAudio.first()
+                        exoPlayer.trackSelectionParameters =
+                            exoPlayer.trackSelectionParameters.buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                .setOverrideForType(
+                                    TrackSelectionOverride(
+                                        keep.first.mediaTrackGroup,
+                                        listOf(keep.second)
+                                    )
+                                )
+                                .build()
+                    }
+                    // Claim only on a supported selected
+                    // track in THIS snapshot. A pin /
+                    // override / re-prepare above lands
+                    // in the next Tracks update, which
+                    // re-runs this block and claims then;
+                    // an unsupported-only set stays
+                    // unclaimed so a later supported
+                    // arrival can still heal it.
+                    // A re-prepare this pass reset the
+                    // key for the NEW item — never
+                    // re-claim the old item's key over
+                    // it, or the merged item's own
+                    // application would be skipped.
+                    if (supportedSelected &&
+                        !audioRepreparing
+                    ) {
+                        appliedAudioKey = audioKey
+                    }
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                // A deliberate seek is the new truth
+                // (P0, 1.22.42): seeking back — while a
+                // resume seek is pending OR long after
+                // it landed — updates the carried place
+                // and the paused display at once, so
+                // neither the ticker nor an external
+                // handoff can undo the viewer's seek
+                // with the old carried place.
+                if (reason ==
+                    Player.DISCONTINUITY_REASON_SEEK
+                ) {
+                    if (pendingSeekMs > 0L &&
+                        kotlin.math.abs(
+                            newPosition.positionMs -
+                                pendingSeekMs
+                        ) > 2_000L
+                    ) {
+                        pendingSeekMs = 0L
+                    }
+                    carriedPlaceMs =
+                        newPosition.positionMs
+                            .coerceAtLeast(0L)
+                    positionMs = carriedPlaceMs
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                // Patch B: the picture actually arrived —
+                // clear the black-stream watchdog and
+                // record prepare->first-frame + buffering
+                // ms in Diagnostics (evidence for any
+                // future cap talk; caps unchanged).
+                if (firstFrameRendered) return
+                firstFrameRendered = true
+                if (manualPickLabel.isNotBlank()) {
+                    val playingLink =
+                        videos.getOrNull(currentIndex)
+                    pickOutcome = if (playingLink != null &&
+                        playingLink.url == manualPickUrl
+                    ) {
+                        "Playing " + manualPickLabel
+                    } else {
+                        // Failover landed elsewhere:
+                        // say so, never claim the
+                        // tapped server played.
+                        manualPickLabel +
+                            " didn't play — switched " +
+                            "to another server"
+                    }
+                    manualPickLabel = ""
+                    manualPickUrl = ""
+                }
+                watchdogState = watchdogState.onFirstFrame(
+                    android.os.SystemClock.elapsedRealtime(),
+                    exoPlayer.currentPosition.coerceAtLeast(0L))
+                // Engine signal (1.23.22): first frame
+                // with its buffered-ahead media releases
+                // the behind-playback drain early and
+                // closes the play-attempt record.
+                if (!localMode &&
+                    servingSourceId != 0L &&
+                    servingEpisodeUrl.isNotBlank()
+                ) {
+                    val playingLink =
+                        videos.getOrNull(currentIndex)
+                    ExtensionBridge.noteFirstFrame(
+                        servingSourceId,
+                        servingEpisodeUrl,
+                        bufferedAheadMs = (
+                            exoPlayer.bufferedPosition -
+                                exoPlayer.currentPosition
+                            ).coerceAtLeast(0L),
+                        serverLabel = playingLink?.let {
+                            videoLinkServerName(it)
+                                .ifBlank { it.hoster.name }
+                        }.orEmpty(),
+                        height = playingLink
+                            ?.masterPinHeight
+                            ?: playingLink?.let {
+                                videoLinkResolution(it)
+                            },
+                        fromDrain = playingLink
+                            ?.fromDrain == true,
+                        slotId = playingLink?.hoster
+                            ?.slotId.orEmpty()
+                    )
+                }
+                // Patch A: successful play — persist the
+                // last-played identity for instant Resume.
+                recordLastPlayedOnFirstFrame()
+                val nowMs =
+                    android.os.SystemClock.elapsedRealtime()
+                val prepareToFirstFrameMs =
+                    if (firstFramePrepareAtMs > 0L) {
+                        nowMs - firstFramePrepareAtMs
+                    } else {
+                        -1L
+                    }
+                val bufferingMs = bufferingAccumMs +
+                    if (bufferingSinceMs > 0L) {
+                        nowMs - bufferingSinceMs
+                    } else {
+                        0L
+                    }
+                scope.launch {
+                    com.xanyme.app.data.Diagnostics.record(
+                        db,
+                        activeSourceName ?: "Unknown source",
+                        "",
+                        "Playing the stream",
+                        "First frame rendered",
+                        "prepare->first-frame " +
+                            "${prepareToFirstFrameMs}ms, " +
+                            "buffering ${bufferingMs}ms"
+                    )
+                }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                // Patch B buffering evidence: accumulate
+                // STATE_BUFFERING spans since prepare.
+                val bufferingNow =
+                    state == Player.STATE_BUFFERING
+                if (bufferingNow && bufferingSinceMs == 0L) {
+                    bufferingSinceMs =
+                        android.os.SystemClock
+                            .elapsedRealtime()
+                } else if (!bufferingNow &&
+                    bufferingSinceMs > 0L
+                ) {
+                    bufferingAccumMs +=
+                        android.os.SystemClock
+                            .elapsedRealtime() -
+                            bufferingSinceMs
+                    bufferingSinceMs = 0L
+                }
+                buffering = bufferingNow
+                if (state == Player.STATE_READY) {
+                    // Ready clears the spinner outright,
+                    // whatever road prepared this link.
+                    buffering = false
+                    // A FORCE_HLS retry that reached ready
+                    // PROVED the hidden playlist: learn
+                    // its host+shape so the next episode
+                    // types HLS up front — no failed first
+                    // attempt, no probe. Local files teach
+                    // nothing.
+                    if (!localMode &&
+                        preparedMimeOverride ==
+                        com.xanyme.app.data.StreamTyping
+                            .MimeOverride.FORCE_HLS &&
+                        preparedLinkUrl.isNotBlank()
+                    ) {
+                        com.xanyme.app.data.StreamTyping
+                            .learnHls(preparedLinkUrl)
+                    }
+                    // Clear ALWAYS at ready (reviewer
+                    // fix): a <=5 s pending place used
+                    // to survive and later win over the
+                    // live head in external handoff /
+                    // source-switch capture.
+                    val target = pendingSeekMs
+                    pendingSeekMs = 0L
+                    if (target > 5_000) {
+                        val dur = exoPlayer.duration
+                        if (dur == C.TIME_UNSET ||
+                            target < dur - 30_000
+                        ) {
+                            exoPlayer.seekTo(target)
+                        }
+                    }
+                }
+                if (state == Player.STATE_ENDED) {
+                    scope.launch {
+                        val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: pos
+                        persist(pos, dur)
+                        markWatched()
+                        // Delete watched downloads (Round 1): at
+                        // episode END — never at the 92% mark,
+                        // which would break the last stretch of
+                        // a downloaded file still playing.
+                        mediaId?.let { mid ->
+                            com.xanyme.app.data.DownloadEngine
+                                .deleteWatchedIfEnabled(context, mid, episodeNumber)
+                        }
+                    }
+                    // Sleep timer (1.16.0): "End of episode" is
+                    // honoured at this same choke point — pause
+                    // here instead of offering or auto-playing
+                    // the next episode, say so in the plain note,
+                    // and clear the flag.
+                    if (sleepAtEpisodeEnd) {
+                        sleepAtEpisodeEnd = false
+                        exoPlayer.pause()
+                        playerNote = "Sleep timer — playback paused"
+                        controlsVisible = true
+                    } else if (prefAutoplayNext &&
+                        onNext != null
+                    ) {
+                        // Auto-next ON = direct play (owner
+                        // 1.22.39: the card asked Play-next-
+                        // or-Back despite auto-next on).
+                        // No prompt, no countdown — a clear
+                        // note, then the next episode. The
+                        // persist above already launched;
+                        // NonCancellable keeps watched/
+                        // history safe across navigation.
+                        if (!nextFired) {
+                            nextFired = true
+                            playerNote =
+                                "Next episode — playing now"
+                            scope.launch {
+                                kotlinx.coroutines
+                                    .withContext(
+                                        kotlinx.coroutines
+                                            .NonCancellable
+                                    ) {
+                                        val pos = exoPlayer
+                                            .currentPosition
+                                            .coerceAtLeast(0L)
+                                        val dur = exoPlayer
+                                            .duration
+                                            .takeIf {
+                                                it != C.TIME_UNSET
+                                            }
+                                            ?.coerceAtLeast(0L)
+                                            ?: pos
+                                        persist(pos, dur)
+                                        markWatched()
+                                    }
+                                onNext?.invoke()
+                            }
+                        }
+                    } else if (onNext != null && !settingsOpen) {
+                        // Auto-next OFF: the card is a plain
+                        // stopped offer (Play now / Back),
+                        // never advances on its own.
+                        nextCardStopped = true
+                        nextCountdown = 10
+                        nextCardVisible = true
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                // The full cause chain is logged and saved to
+                // Diagnostics (1.1.9); the TV gets plain words.
+                // (1.1.7 showed the chain itself so the owner could
+                // report it — the Diagnostics screen is that
+                // reporting path now, without raw text on screen.)
+                val chain = "${error.errorCodeName}\n${error.fullReason()}"
+                android.util.Log.e("XanymePlayer", "Playback error: $chain")
+                // The spinner belongs to a live prepare:
+                // clear it here; any retry/failover branch
+                // below re-prepares and raises it again,
+                // and the final error view never spins.
+                buffering = false
+                if (sourceSwitching) {
+                    // The OLD stream died while the viewer's
+                    // pick resolves: hold the error; the
+                    // switch's success discards it, its
+                    // failure walks it (walkDeferredStreamError).
+                    deferredStreamError = chain
+                    return
+                }
+                val failedLink = videos.getOrNull(currentIndex)
+                val containerUnsupported =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        chain.contains("UnrecognizedInputFormat")
+                // Was this attempt typed as HLS by a learned
+                // shape (AUTO) or the silent retry itself?
+                // A FORMAT failure then disproves the lesson:
+                // evict it before any branch reads it, so a
+                // wrong shape costs one silent untyped retry
+                // (below), never a stuck retype. Network /
+                // decoder failures prove nothing about the
+                // typing and keep the lesson.
+                val failedWasLearnedHls = failedLink != null &&
+                    preparedLinkUrl == failedLink.url &&
+                    preparedMimeOverride ==
+                    com.xanyme.app.data.StreamTyping
+                        .MimeOverride.AUTO &&
+                    com.xanyme.app.data.StreamTyping
+                        .isLearnedHls(failedLink.url)
+                val formatFailure = containerUnsupported ||
+                    error.errorCode ==
+                    PlaybackException
+                        .ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                    error.errorCode ==
+                    PlaybackException
+                        .ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+                if (formatFailure && failedLink != null &&
+                    preparedLinkUrl == failedLink.url &&
+                    (failedWasLearnedHls ||
+                        preparedMimeOverride ==
+                        com.xanyme.app.data.StreamTyping
+                            .MimeOverride.FORCE_HLS)
+                ) {
+                    com.xanyme.app.data.StreamTyping
+                        .forgetHls(failedLink.url)
+                }
+                fun httpResponseCodeOf(t: Throwable?): Int? {
+                    var cur = t
+                    while (cur != null) {
+                        if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return cur.responseCode
+                        cur = cur.cause
+                    }
+                    return null
+                }
+                val streamHttpCode = httpResponseCodeOf(error.cause) ?: httpResponseCodeOf(error)
+                // 401/403 recovery gate (1.23.33):
+                // structured code first, message
+                // text only as fallback — Media3's
+                // code often rides with no "HTTP
+                // 403" words in the chain.
+                val isHttpAuthFailure =
+                    com.xanyme.app.data.Diagnostics
+                        .isHttpAuthFailure(
+                            streamHttpCode, chain
+                        )
+                val isStreamRateLimited = streamHttpCode == 429 ||
+                    com.xanyme.app.data.SourceRateGate.isRateLimited(error)
+                if (manualPickLabel.isNotBlank() &&
+                    failedLink != null &&
+                    failedLink.url == manualPickUrl
+                ) {
+                    // The tapped server/quality failed
+                    // before its first frame: name why
+                    // in-panel. Expectation stays until
+                    // a first frame settles it, so a
+                    // same-link retry that plays still
+                    // confirms Playing.
+                    pickOutcome = tapFailureOutcome(
+                        manualPickLabel, chain,
+                        streamHttpCode
+                    )
+                }
+                when {
+                    !localMode && isStreamRateLimited -> {
+                        stopLoadAllAndDrain()
+                        detailsStoppedKey =
+                            "$servingSourceId|" +
+                                servingEpisodeUrl
+                        watchdogState = watchdogState.copy(
+                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                        buffering = false; loading = false
+                        streamError = "This server asked us to wait (HTTP 429) — wait a moment or pick another server in Quality."
+                        showSourceOffer = nextSourceLoader != null
+                    }
+                    // Local mode (1.16.0): a downloaded file that
+                    // fails has no ladder to climb — no other
+                    // link, no other source, nothing a retry
+                    // chain could change. The failure is saved to
+                    // Diagnostics and the plain error view shows,
+                    // with its own Retry re-preparing the file.
+                    localMode -> {
+                        scope.launch {
+                            com.xanyme.app.data.Diagnostics.record(
+                                db, activeSourceName ?: "Downloads", "",
+                                "Playing the downloaded file",
+                                com.xanyme.app.data.plainStreamHeadline(chain), chain
+                            )
+                        }
+                        streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                        showSourceOffer = false
+                    }
+                    // A merged separate-audio item that dies retries
+                    // ONCE as the plain video — a bad dub file (dead
+                    // host, unusable URL) must never kill the whole
+                    // episode (the 1.1.6 breakage).
+                    audioPick >= 0 && !mergeHeardRetryUsed && failedLink != null && firstFrameRendered && exoPlayer.currentPosition > carriedPlaceMs + 3_000L && !containerUnsupported -> {
+                        // Audio was heard and playback
+                        // advanced: warning/fallback
+                        // would be false. Retry the
+                        // same merged link once here.
+                        mergeHeardRetryUsed = true
+                        prepare(
+                            failedLink,
+                            exoPlayer.currentPosition
+                                .coerceAtLeast(0L),
+                            true
+                        )
+                    }
+                    audioPick >= 0 && !mergeFallbackUsed && !containerUnsupported && error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED -> {
+                        mergeFallbackUsed = true
+                        val nextAudio = failedLink?.audioUrls?.indices
+                            ?.firstOrNull { it != audioPick }
+                        if (nextAudio != null && failedLink != null) {
+                            audioPick = nextAudio
+                            playerNote = "That audio track wouldn't play — trying another audio track."
+                            prepare(failedLink, exoPlayer.currentPosition.coerceAtLeast(0L), true)
+                        } else {
+                        serverAudioIntent = null
+                        audioPick = -1
+                        playerNote = "Those audio tracks wouldn't play — trying the video's own audio."
+                        if (failedLink != null) {
+                            prepare(failedLink, exoPlayer.currentPosition.coerceAtLeast(0L), true)
+                        } else {
+                            scope.launch {
+                                com.xanyme.app.data.Diagnostics.record(
+                                    db, activeSourceName ?: "Unknown source", "",
+                                    "Playing the stream",
+                                    com.xanyme.app.data.plainStreamHeadline(chain), chain
+                                )
+                            }
+                            streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                        }
+                        }
+                    }
+                    // Universal stream sniff: when a link's format
+                    // is unrecognized, probe its first 4 KB + Content-Type
+                    // so extension-less or lying-extension HLS/DASH/SS links
+                    // retry with the exact right Media3 source before guessing.
+                    containerUnsupported && failedLink != null &&
+                        streamSniffRetriedIndex != currentIndex &&
+                        (failedLink.url.startsWith("http://", true) ||
+                            failedLink.url.startsWith("https://", true)) -> {
+                        streamSniffRetriedIndex = currentIndex
+                        buffering = true
+                        val targetIdx = currentIndex
+                        val sniffGen = sourceGeneration
+                        val targetUrl = failedLink.url
+                        val resumeAt = positionMs
+                        val origHeaders =
+                            sanitiseStreamHeaders(
+                                streamHeadersFor(failedLink)
+                            )
+                        val autoMime = com.xanyme.app.data.StreamTyping.mimeFor(
+                            targetUrl,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                        )
+                        scope.launch {
+                            val head = withContext(Dispatchers.IO) {
+                                fetchStreamHeadDetailed(targetUrl, origHeaders)
+                            }
+                            if (sniffGen != sourceGeneration ||
+                                currentIndex != targetIdx ||
+                                videos.getOrNull(currentIndex)?.url != targetUrl
+                            ) {
+                                return@launch
+                            }
+                            if (head?.httpCode == 429) {
+                                buffering = false
+                                watchdogState = watchdogState.copy(
+                                    phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
+                                streamError = "This server asked us to wait (HTTP 429) — pick another server in Quality."
+                                return@launch
+                            }
+                            val sniffed = head?.let {
+                                com.xanyme.app.data.StreamTyping.sniffStreamMime(it.bytes, it.contentType)
+                            }
+                            val isHtml = head != null &&
+                                com.xanyme.app.data.StreamTyping.looksLikeHtmlOrError(head.bytes, head.contentType)
+                            val useFb = head?.usedFallbackHeaders == true
+                            val canFallbackHeaders =
+                                headerRetriedIndex != targetIdx &&
+                                    fallbackStreamHeadersFor(origHeaders).size != origHeaders.size
+                            val nextOverride = when {
+                                sniffed == MimeTypes.APPLICATION_MPD &&
+                                    (autoMime != MimeTypes.APPLICATION_MPD || useFb) ->
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_DASH
+                                sniffed == MimeTypes.APPLICATION_SS &&
+                                    (autoMime != MimeTypes.APPLICATION_SS || useFb) ->
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_SS
+                                sniffed == MimeTypes.APPLICATION_M3U8 &&
+                                    hlsRetriedIndex != targetIdx -> {
+                                    hlsRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                                }
+                                useFb && headerRetriedIndex != targetIdx -> {
+                                    headerRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                                }
+                                isHtml && canFallbackHeaders -> {
+                                    headerRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
+                                }
+                                !isHtml && hlsRetriedIndex != targetIdx &&
+                                    com.xanyme.app.data.StreamTyping
+                                        .hiddenHlsRetryEligible(targetUrl) -> {
+                                    hlsRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                                }
+                                formatFailure && failedWasLearnedHls &&
+                                    untypedRetriedIndex != targetIdx -> {
+                                    untypedRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                                }
+                                untypedRetriedIndex != targetIdx &&
+                                    com.xanyme.app.data.StreamTyping.explicitMime(targetUrl) != null -> {
+                                    untypedRetriedIndex = targetIdx
+                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                                }
+                                else -> null
+                            }
+                            // Per-link budget (1.23.33):
+                            // a different link (or a
+                            // fresh resolve generation)
+                            // re-arms its own two.
+                            val retryKey =
+                                "$sniffGen|$targetIdx|" +
+                                    targetUrl
+                            if (sameLinkRetryKey !=
+                                retryKey
+                            ) {
+                                sameLinkRetryKey = retryKey
+                                sameLinkRetryCount = 0
+                            }
+                            if (nextOverride != null && sameLinkRetryCount < 2) {
+                                sameLinkRetryCount++
+                                val retryWithFb = useFb || (isHtml && canFallbackHeaders)
+                                if (retryWithFb) headerRetriedIndex = targetIdx
+                                prepare(
+                                    failedLink,
+                                    resumeAt,
+                                    true,
+                                    nextOverride,
+                                    useFallbackHeaders = retryWithFb,
+                                    headerOverride =
+                                        head?.winningHeaders
+                                )
+                            } else if (nextFailoverIndex() != null) {
+                                val prevDubLang = failedLink.audioUrls
+                                    .map { it.first }
+                                    .elementAtOrNull(audioPick)
+                                val nextIdx = nextFailoverIndex()!!
+                                currentIndex = nextIdx
+                                mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                                applyServerAudioIntent(videos[nextIdx], prevDubLang)
+                                playerNote = failoverNote(
+                                    failedLink, videos[nextIdx],
+                                    fromType = effectiveTypeForLink(failedLink),
+                                    toType = effectiveTypeForLink(videos[nextIdx])
+                                )
+                                prepare(videos[nextIdx], resumeAt, true)
+                            } else {
+                                scope.launch {
+                                    com.xanyme.app.data.Diagnostics.record(
+                                        db, activeSourceName ?: "Unknown source", "",
+                                        "Playing the stream",
+                                        com.xanyme.app.data.plainStreamHeadline(chain), chain
+                                    )
+                                }
+                                buffering = false
+                                handleStall(blackStream = !firstFrameRendered)
+                            }
+                        }
+                    }
+                    // The bytes defeated the extractors and this
+                    // link was NOT already typed as HLS: retry the
+                    // SAME link typed as HLS before walking away
+                    // from it (1.1.9 — the recovery the convicted
+                    // diagnosis prescribes for playlist-shaped
+                    // streams whose URLs don't declare it).
+                    containerUnsupported && failedLink != null &&
+                        hlsRetriedIndex != currentIndex &&
+                        com.xanyme.app.data.StreamTyping
+                            .hiddenHlsRetryEligible(
+                                failedLink.url
+                            ) -> {
+                        // Silent: a hidden playlist is our
+                        // typing miss, not a viewer fault —
+                        // no scary banner, just the spinner
+                        // prepare() raises, then ready
+                        // learns the shape. The remembered
+                        // audio/quality/subtitle intent is
+                        // untouched; prepare re-applies it.
+                        hlsRetriedIndex = currentIndex
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
+                        )
+                    }
+                    // The reverse for a LEARNED shape: it was
+                    // typed HLS up front and the bytes say
+                    // otherwise — the lesson was just evicted
+                    // above; retry the same link untyped
+                    // once, silently, before walking away.
+                    formatFailure && failedLink != null &&
+                        failedWasLearnedHls &&
+                        untypedRetriedIndex != currentIndex -> {
+                        untypedRetriedIndex = currentIndex
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                        )
+                    }
+                    // The reverse: the link DECLARED a format (its
+                    // URL names .m3u8/.mpd) and the typed source
+                    // still couldn't read it — retry once untyped,
+                    // in case the declaration was the lie.
+                    formatFailure && failedLink != null &&
+                        untypedRetriedIndex != currentIndex -> {
+                        untypedRetriedIndex = currentIndex
+                        // Silent, same as the hidden-HLS
+                        // retry: typing recovery is ours to
+                        // absorb, not a banner to read.
+                        prepare(
+                            failedLink, positionMs, true,
+                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
+                        )
+                    }
+                    // Universal HTTP 403 header recovery: some CDNs refuse
+                    // playback when sent a foreign Referer/Origin header.
+                    // Try once without Referer/Origin before moving on.
+                    failedLink != null &&
+                        headerRetriedIndex != currentIndex &&
+                        isHttpAuthFailure &&
+                        // Compare sanitised both sides
+                        // (1.23.33): a difference only
+                        // in stripped names is no
+                        // difference at prepare.
+                        sanitiseStreamHeaders(
+                            fallbackStreamHeadersFor(
+                                streamHeadersFor(failedLink)
+                            )
+                        ) != sanitiseStreamHeaders(
+                            streamHeadersFor(failedLink)
+                        ) -> {
+                        headerRetriedIndex = currentIndex
+                        playerNote = "Server refused headers — retrying with compatible headers…"
+                        prepare(
+                            failedLink,
+                            exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L),
+                            true,
+                            useFallbackHeaders = true
+                        )
+                    }
+                    // Self-healing decoder retry (1.15.0, C-B7):
+                    // a DECODING failure gets ONE retry of the
+                    // SAME link on a second player instance whose
+                    // codec selector prefers software decoders,
+                    // carrying media item + position + play state
+                    // across (prepare() rebuilds the item on the
+                    // new instance) and releasing the first
+                    // instance. This is the ladder's rung BEFORE
+                    // link failover: if the software retry errors
+                    // too, softwareRetryUsed stays set and the
+                    // chain below continues untouched (next link
+                    // → next source, Diagnostics save).
+                    isDecoderPlaybackError(error) && !softwareRetryUsed && failedLink != null -> {
+                        softwareRetryUsed = true
+                        playerNote = "Playback hit a decoder problem — retrying with the software decoder."
+                        val oldPlayer = exoPlayer
+                        val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
+                        val resumePlay = oldPlayer.playWhenReady
+                        val newPlayer = buildPlayer(softwareDecoders = true)
+                        oldPlayer.removeListener(this)
+                        newPlayer.addListener(this)
+                        exoPlayer = newPlayer
+                        prepare(failedLink, resumePos, resumePlay)
+                        oldPlayer.release()
+                    }
+                    // Row 334 signed-URL expiry: precise
+                    // HTTP 401/403 on a signed-looking
+                    // link re-extracts once per
+                    // episode+source through the same
+                    // source/server/quality first.
+                    // switchLoader null falls through to
+                    // failover — it must not consume
+                    // the error (reviewer fix). Never
+                    // rewrites the CDN URL.
+                    failedLink != null &&
+                        switchLoader != null &&
+                        activeSourceKeyState != null &&
+                        signedReextractKey !=
+                        "$mediaId:$episodeNumber:" +
+                        activeSourceKeyState &&
+                        com.xanyme.app.data.SourceDomain
+                            .looksSigned(failedLink.url) &&
+                        isHttpAuthFailure -> {
+                        signedReextractKey =
+                            "$mediaId:$episodeNumber:" +
+                            activeSourceKeyState
+                        playerNote = "Stream link expired " +
+                            "— re-extracting once…"
+                        switchSource(
+                            activeSourceKeyState!!,
+                            force = true,
+                            unlockPreferredType =
+                                effectiveTypeForLink(
+                                    failedLink
+                                ).takeIf {
+                                    it.isNotBlank()
+                                },
+                            unlockResolution =
+                                failedLink.resolution
+                        )
+                    }
+                    // This link is dead; untried links remain —
+                    // walk them (forward, then wrapping to the
+                    // earlier ones a manual pick skipped)
+                    // before the next source (1.22.9).
+                    nextFailoverIndex() != null -> {
+                        val fromLink = videos[currentIndex]
+                        val prevDubLang = fromLink.audioUrls
+                            .map { it.first }
+                            .elementAtOrNull(audioPick)
+                        // Nearest untried to the show's intent;
+                        // failover never overwrites it.
+                        currentIndex = nextFailoverIndex()!!
+                        mergeFallbackUsed = false; mergeHeardRetryUsed = false
+                        applyServerAudioIntent(
+                            videos[currentIndex], prevDubLang
+                        )
+                        val baseNote = failoverNote(
+                            fromLink, videos[currentIndex],
+                            fromType =
+                                effectiveTypeForLink(fromLink),
+                            toType = effectiveTypeForLink(
+                                videos[currentIndex]
+                            )
+                        )
+                        playerNote = baseNote
+                        prepare(videos[currentIndex], positionMs, true)
+                    }
+                    // Every link from this source is dead. The
+                    // failure is saved to Diagnostics with its full
+                    // text; then the player switches sources on
+                    // its own (1.17.1: every launch, announced by
+                    // the note — see the branch below).
+                    else -> {
+                        scope.launch {
+                            com.xanyme.app.data.Diagnostics.record(
+                                db, activeSourceName ?: "Unknown source", "",
+                                "Playing the stream",
+                                com.xanyme.app.data.plainStreamHeadline(chain), chain
+                            )
+                        }
+                        if (nextSourceLoader != null) {
+                            // 1.17.1 (Defect 5): failover is
+                            // AUTOMATIC whenever another source
+                            // remains — Auto and picked-source
+                            // plays alike. The 1.17.0 gate
+                            // (autoFailover only) left a play
+                            // launched from a source page dead
+                            // on its first failure with nothing
+                            // but an offer button — the owner's
+                            // "it did not change to the next
+                            // source". tryNextSource announces
+                            // the switch on screen ("X couldn't
+                            // play — trying Y"), so it is never
+                            // silent, and it lands on the error
+                            // view itself when no source is
+                            // left. The saved pick is untouched:
+                            // failover plays THIS episode from
+                            // the other source; it does not
+                            // rewrite the viewer's choice.
+                            tryNextSource()
+                        } else {
+                            streamError = com.xanyme.app.data.plainStreamHeadline(chain)
+                            showSourceOffer = false
+                        }
+                    }
+                }
+            }
+        }
+        playerListenerRef = listener
+        exoPlayer.addListener(listener)
+        onDispose {
+            // Last-chance progress save before the player goes away.
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
+            if (mediaId != null && pos > 0) {
+                try {
+                    runBlocking { persist(pos, dur) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e("XanymePlayer", "Final progress save failed: ${t.userReason()}")
+                }
+            }
+            // Delete watched downloads (Round 1): leaving the
+            // player — Back, advancing to the next episode, an
+            // episode pick — after the watched mark (92%+) also
+            // removes the download. The persist above runs
+            // first, so a final position past 92% marks watched
+            // before this reads it. Not watched → nothing goes.
+            if (watchedMarked && mediaId != null) {
+                com.xanyme.app.data.DownloadEngine
+                    .deleteWatchedIfEnabled(context, mediaId, episodeNumber)
+            }
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Stage 1: read the saved position. A position worth asking
+    // about (past the opening, not at the credits) raises the resume
+    // choice and holds playback; anything else starts directly.
+    LaunchedEffect(retryTick) {
+        if (startAtMs != null || resumePrompt != null) return@LaunchedEffect
+        val saved = try {
+            mediaId?.let { db.progress().get("$it:$episodeNumber") }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            null
+        }
+        savedDurationMs = saved?.durationMs?.takeIf { it > 0L } ?: 0L
+        // 1.22.36 owner: Resume always resumes directly.
+        // Only a FINISHED episode may ask Resume/Start over.
+        val worthAsking = saved != null && saved.durationMs > 0 &&
+            saved.durationMs > 0 && saved.positionMs >= saved.durationMs * 92 / 100 &&
+            saved.positionMs > 10_000
+        if (worthAsking) {
+            resumePrompt = saved
+            loading = false
+        } else {
+            startAtMs = saved?.positionMs ?: 0L
+        }
+    }
+
+    // Stage 2: resolve videos once the start point is decided
+    // (Retry bumps retryTick, which re-runs this).
+    LaunchedEffect(retryTick, startAtMs) {
+        val start = startAtMs ?: return@LaunchedEffect
+        var failoverStarted = false
+        // Row 193: first load is a generation. A manual
+        // Source pick made while it resolves bumps the
+        // token and wins; this load landing later is
+        // dropped instead of overwriting the pick.
+        val generation = ++sourceGeneration
+        currentResolveGeneration = generation
+        resolveJob = coroutineContext[Job]
+        resolveJobKind = "load"
+        // A (re)load supersedes any switch flag a dropped
+        // pick left behind; this road owns the spinner now.
+        sourceSwitching = false
+        loading = true
+        loadError = null
+        streamError = null
+        watchdogState = watchdogState.onResolveStart(
+            android.os.SystemClock.elapsedRealtime(), false
+        )
+        try {
+            pendingSeekMs = start
+            softwareRetryUsed = false
+            resolveFailoverUsed = false
+            // Prefetch holder first (1.15.0, C-B8): if the
+            // previous episode prefetched THIS episode's links,
+            // they play without re-resolving. Local mode never
+            // consults it (1.16.0): the loader IS the file.
+            val loaded = if (localMode) {
+                loader()
+            } else {
+                currentPrefetchKey?.let { NextLinkHolder.take(it) }
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?: loader()
+            }
+            // Rank for THIS show: manual intent nearest
+            // first (re-ranking prefetched links too, so a
+            // Quality pick made after prefetch still wins),
+            // else the global preferred type + resolution.
+            if (generation != sourceGeneration) {
+                // Manual pick won during loading: release
+                // this set's proxy claim and stand down —
+                // no prepare, no note. Flags settle only
+                // if no current resolve owns them.
+                LocalProxyServers.releaseForLinks(loaded.videos)
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
+            // Commit after prepare succeeds (below).
+            currentDroppedHosters = loaded.dropped
+            val vids = rankedLinks(loaded.videos, loaded.sourceName)
+            if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
+            val replacedLinks = videos
+            videos = vids
+            servingSourceId = loaded.sourceId
+            servingEpisodeUrl = loaded.episodeUrl
+            servingAnimeUrl = loaded.animeUrl
+            servingAnimeTitle = loaded.animeTitle
+            currentIndex = 0
+            triedLinkIndices = emptySet()
+            // Credit the source that actually served these
+            // links (1.22.9): on the prefetch road the loader
+            // never ran, so the caller's name still names the
+            // previous episode's source.
+            loaded.sourceName?.let { activeSourceName = it }
+            mergeFallbackUsed = false; mergeHeardRetryUsed = false
+            hlsRetriedIndex = -1
+            untypedRetriedIndex = -1
+            streamSniffRetriedIndex = -1
+            headerRetriedIndex = -1
+            showSourceOffer = false
+            // The first server's own type sets the audio
+            // (1.22.9): with hard-sub the default first server
+            // that is the video's own audio, exactly the path
+            // that played on the box in 1.1.5; a Dub-first
+            // preference (or a source whose only server is
+            // Dub) auto-picks its dub track instead of
+            // silently playing the original under a Dub label.
+            // Per-show memory / preferred language still win
+            // in onTracksChanged, and a merged-audio failure
+            // keeps its automatic fall-back to the plain video.
+            applyServerAudioIntent(vids[0], null)
+            if (!localMode) {
+                recordLinkList(vids, loaded.dropped, loaded.sourceName)
+                // A dropped server / nearest-match choice
+                // toasts only as simple "Playing X 1080p"
+                // (owner, 1.22.27); the didn't-answer list
+                // itself is in the Quality panel only. A
+                // clean start toasts nothing.
+                playerNote = if (
+                    loaded.dropped.isNotEmpty() ||
+                    intentDivergenceNote(vids, loaded.sourceName) != null
+                ) {
+                    playingNote(vids[0])
+                } else {
+                    null
+                }
+            }
+            // External player choice: the internal player is
+            // prepared PAUSED (so duration/place are real and
+            // "play here" is instant), then the episode is
+            // handed over or the ask dialog opens. Internal
+            // choice prepares playing exactly as before. The
+            // decision is once per episode core: a Retry, a
+            // source failover or a return from the other
+            // player never re-asks or re-launches on its own.
+            val holdForExternal =
+                playerChoice != ExternalPlayer.MODE_INTERNAL &&
+                    !externalDecisionMade
+            prepare(vids[0], 0L, !holdForExternal)
+            loaded.commit?.invoke()
+            // A retry replaced the link set: the old set's
+            // proxy claim ends (first load replaces nothing).
+            LocalProxyServers.releaseForLinks(replacedLinks)
+            if (holdForExternal) {
+                externalDecisionMade = true
+                launchExternalPlayer(fromStart = true)
+            }
+        } catch (e: StageException) {
+            if (generation != sourceGeneration) {
+                // Superseded while resolving: the manual
+                // pick owns the screen; no failover, no
+                // error view, no Diagnostics row from the
+                // stale load. (This guard used to sit
+                // inside VideoResolver, where neither the
+                // token nor LaunchedEffect exists.)
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
+            // The failure is saved with its full detail (1.1.9) —
+            // the view shows the plain reason only.
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "", e.stage, e.reason, e.detail
+            )
+            // 1.17.1 (Defect 5): a RESOLVE-stage failure fails
+            // over too. 1.17.0's failover lived only in the
+            // stream-error ladder, so when the first source
+            // couldn't even return links the app stopped on
+            // the error view and never tried the next source —
+            // the owner's "it did not change source" report.
+            // tryNextSource runs the next source's resolve and
+            // prepares it (the resume point rides
+            // pendingSeekMs, set above); when no source is
+            // left it lands on the error view itself. Once
+            // per load — Retry re-arms it.
+            if (!localMode && !resolveFailoverUsed && nextSourceLoader != null) {
+                resolveFailoverUsed = true
+                failoverStarted = true
+                tryNextSource()
+            } else {
+                loadError = e
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            if (generation != sourceGeneration) {
+                settleSupersededResolve()
+                return@LaunchedEffect
+            }
+            loadError = StageException("Loading videos", t.plainUserReason(), t.fullReason())
+            com.xanyme.app.data.Diagnostics.record(
+                db, activeSourceName ?: "Unknown source", "", "Loading videos", t
+            )
+        }
+        if (!failoverStarted && generation == sourceGeneration) {
+            finishResolve(generation)
+            loading = false
+        }
+    }
+
+    // Second-domain Unlock door adoption: the bridge
+    // records a door when a player stream failure carries
+    // a valid marker host. Only a door recorded while
+    // THIS core lives, for THIS show and episode, is
+    // adopted — identity is the media id / episode URL
+    // the door carries, never episode number alone, so
+    // a stale door from an earlier play, a download tap
+    // or a source test never surfaces here (reviewer
+    // P1; downloads/self-test record no door at all).
+    // Adoption only shows the door and says why;
+    // failover playback (or the error view) carries on
+    // exactly as before.
+    val recordedDoor by com.xanyme.app.data.SourceWebUnlock
+        .videoServerDoor.collectAsState()
+    var handledDoorNonce by remember {
+        mutableStateOf(recordedDoor?.nonce ?: 0L)
+    }
+    LaunchedEffect(recordedDoor) {
+        val door = recordedDoor ?: return@LaunchedEffect
+        if (door.nonce == handledDoorNonce) {
+            return@LaunchedEffect
+        }
+        handledDoorNonce = door.nonce
+        if (localMode ||
+            !com.xanyme.app.data.UnlockHostMarker.doorBelongs(
+                doorMediaId = door.mediaId,
+                doorEpisodeUrl = door.episodeUrl,
+                doorEpisodeNumber = door.episodeNumber,
+                mediaId = mediaId,
+                episodeNumber = episodeNumber,
+                knownEpisodeUrls = setOf(
+                    identityEpisodeUrl, servingEpisodeUrl
+                ).filter { it.isNotBlank() }.toSet()
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        // Adopted beside its own source already playing
+        // (Dub drain beside Sub): the door stands until
+        // tapped; playing success must not clear it.
+        unlockDoorBesidePlayback = isPlaying &&
+            servingSourceId == door.sourceId
+        unlockDoor = door
+        playerNote = if (door.sessionDoor) {
+            door.sourceName + " needs its site session " +
+                "— tap " +
+                com.xanyme.app.data.UnlockHostMarker
+                    .sessionDoorLabel(door.sourceName)
+        } else {
+            "The video server needs " +
+                "verification — tap " +
+                com.xanyme.app.data.UnlockHostMarker
+                    .doorLabel(door.host)
+        }
+    }
+
+    // Unlock finished: when it was THIS door's
+    // video-server unlock, retry the same episode on the
+    // same source automatically ONCE (forced switch, so
+    // it runs even beside failover playback; Quality
+    // intent ranks the links, so the same hoster/quality
+    // selection leads). A catalog Unlock site finish, or
+    // another source's, never touches playback. If the
+    // retry fails with the marker again a fresh door is
+    // recorded and shown — the panel is never reopened
+    // by itself, so there is no loop to hammer with.
+    PlayerUnlockDoneEffect(unlockDoor) { door ->
+        // The retry owns the player now: the parked
+        // pre-Unlock link must never restore over it.
+        unlockRetryStarted = true
+        unlockRestoreLink = null
+        unlockDoor = null
+        unlockDoorBesidePlayback = false
+        loadError = null
+        streamError = null
+        showSourceOffer = false
+        playerNote = "Retrying\u2026"
+        if (switchLoader != null) {
+            switchSource(
+                door.sourceId.toString(),
+                force = true,
+                fromUnlockRetry = true,
+                unlockPreferredType = door.hosterType
+                    .takeIf { it.isNotBlank() },
+                unlockLanguage = door.hosterLanguage,
+                unlockResolution = door.resolution
+            )
+        } else {
+            retryTick++
+        }
+    }
+
+    // Unlock cancelled (Back/Close, no finish): the
+    // parked link restores paused at the same place
+    // on the fresh player (Media3 was released before
+    // the WebView opened). Declared AFTER the
+    // completion effect above so a finished unlock's
+    // retry is decided first in the same frame; a
+    // retry-started session restores nothing. The
+    // door stays standing, exactly as before.
+    val unlockPending by com.xanyme.app.data
+        .SourceWebUnlock.pending.collectAsState()
+    LaunchedEffect(unlockPending) {
+        if (unlockPending != null) return@LaunchedEffect
+        val link = unlockRestoreLink
+            ?: return@LaunchedEffect
+        unlockRestoreLink = null
+        if (unlockRetryStarted) return@LaunchedEffect
+        prepare(link, unlockRestorePosMs, false)
+        controlsVisible = true
+    }
+
+    // Menus hide at 15 s (spec §3.7): an open panel left alone
+    // closes itself; the episodes panel rides the same rule.
+    LaunchedEffect(
+        settingsOpen, episodesOpen, sourcesOpen,
+        controlsTick, panelActivityTick
+    ) {
+        if (settingsOpen || episodesOpen || sourcesOpen) {
+            delay(15_000)
+            settingsOpen = false
+            episodesOpen = false
+            sourcesOpen = false
+        }
+    }
+
+    // Episodes panel opens on the playing episode's block
+    // (1.22.8): sync on every open, so the current row —
+    // the panel's focus claimant — is always composed.
+    LaunchedEffect(episodesOpen) {
+        if (episodesOpen) {
+            episodeRange = episodeRangeFor(
+                episodeNumbers, episodeNumber
+            )
+        }
+    }
+
+    // Next-episode prefetch (1.15.0, C-B8): once THIS episode is
+    // playing, resolve the next episode's links on the playback
+    // scope and park them in the one-entry holder. One episode
+    // ahead max; failures are silent (Diagnostics only).
+// Manual play = Working (owner 2026-12-18): first playing
+    // frame clears a stale "Check failed" for this source.
+    LaunchedEffect(
+        isPlaying, activeSourceKeyState, servingSourceId
+    ) {
+        if (!isPlaying) return@LaunchedEffect
+        // That source is playing successfully now: its
+        // Unlock door is spent — tapping it would clear
+        // a clearance that just proved itself (reviewer
+        // P1). Serving identity, not the pick key: an
+        // Auto play's key names no source. A door
+        // adopted beside this source's already-working
+        // playback (Dub drain beside Sub) is the
+        // exception: it stands until tapped.
+        if (!unlockDoorBesidePlayback &&
+            servingSourceId != 0L &&
+            unlockDoor?.sourceId == servingSourceId
+        ) {
+            unlockDoor = null
+        }
+        val sid = activeSourceKeyState?.toLongOrNull()
+            ?: return@LaunchedEffect
+        scope.launch {
+            com.xanyme.app.data.SourceHealth.markPlayedWorking(
+                sid, activeSourceName ?: "Source", db
+            )
+        }
+    }
+
+    // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
+    // they stay while paused, buffering or choosing in a menu.
+    LaunchedEffect(
+        controlsVisible, isPlaying, settingsOpen, sourcesOpen,
+        episodesOpen, controlsTick, seekScrubbing,
+        com.xanyme.app.ui.theme.AppearanceStore.controlsAutoHideSec
+    ) {
+        if (controlsVisible && isPlaying && !settingsOpen && !sourcesOpen &&
+            !episodesOpen && !seekScrubbing
+        ) {
+            delay(
+                com.xanyme.app.ui.theme.AppearanceStore
+                    .controlsAutoHideSec * 1000L
+            )
+            controlsVisible = false
+            // The chrome going away takes the system bars
+            // with it (immersive return): bars the system
+            // restored over a background return — or a
+            // swipe brought in — must not outlive the
+            // controls on a fullscreen phone player. The
+            // one gate keeps TV / PiP / non-fullscreen
+            // exactly as they are.
+            if (shouldHidePlayerSystemBars(
+                    isTv, fullScreen, inPip
+                )
+            ) {
+                context.findActivity()?.let { activity ->
+                    applyPlayerSystemBars(
+                        activity, view, hideBars = true
+                    )
+                }
+            }
+        }
+    }
+    LaunchedEffect(seekNoteTick) {
+        if (seekNoteTick > 0) {
+            delay(1400)
+            seekNote = null
+        }
+    }
+
+    // The failover note (1.1.7) fades on its own.
+    LaunchedEffect(playerNote) {
+        if (playerNote != null) {
+            delay(3500)
+            playerNote = null
+        }
+    }
+
+    // Deferred subtitle note delivery (reviewer P1): the
+    // note earned under a cover shows the moment the
+    // picture is clear — panel closed, unlocked, out of
+    // PiP, loading/error/resume gone. It is re-checked
+    // against the present before it speaks: subtitles
+    // turned Off (or a hard server reached) under the
+    // cover, text tracks that landed meanwhile, or cues
+    // the "dead" track finally produced all retire it
+    // silently; a retired no-subtitle note frees its
+    // once-key so the link can earn it again honestly.
+    val subtitleCoverUp = subtitleNotesBlocked()
+    LaunchedEffect(pendingSubtitleNote, subtitleCoverUp) {
+        val pending = pendingSubtitleNote ?: return@LaunchedEffect
+        if (subtitleCoverUp) return@LaunchedEffect
+        pendingSubtitleNote = null
+        val (key, text) = pending
+        val link = videos.getOrNull(currentIndex)
+        val stillTrue = subPref != "off" &&
+            (link == null ||
+                currentEffectiveSubType(link, tracks) != "hard") &&
+            when {
+                key.startsWith("nosub:") ->
+                    playerTextTracks(tracks).isEmpty()
+                key.startsWith("dead:") ->
+                    cueSeenTrackKey !=
+                        key.removePrefix("dead:")
+                else -> true
+            }
+        if (stillTrue) {
+            playerNote = text
+        }
+        // 1.22.36: never free the once-key — owner saw the
+        // subtitle-missing message repeat over the video.
+        // Once per episode at most; menu carries the rest.
+    }
+
+    // Position ticker + periodic progress save while playing.
+    LaunchedEffect(Unit) {
+        var ticks = 0
+        while (true) {
+            delay(500)
+            // Unlock up (Patch 4): Media3 was released
+            // and the fresh player is empty — its 0
+            // position/duration must never overwrite
+            // the parked place. Freeze the ticker
+            // until the surface closes.
+            if (unlockPending != null) continue
+            val livePos =
+                exoPlayer.currentPosition.coerceAtLeast(0L)
+            if (exoPlayer.isPlaying &&
+                livePos > carriedPlaceMs
+            ) {
+                carriedPlaceMs = livePos
+            }
+            // Details-fill time fallback clock: only
+            // actual playing after a rendered first
+            // frame counts toward its 20 s.
+            if (firstFrameRendered &&
+                exoPlayer.isPlaying
+            ) {
+                detailsPlayingMs += 500L
+            }
+            // Paused display is the LIVE place (P0):
+            // the carried place shows only while the
+            // stream is still buffering toward it —
+            // a deliberate seek back while paused
+            // must read where the viewer put it.
+            // Ticker isolation (1.23.25 ghost fix):
+            // while a panel is open the 500ms ticker
+            // must not recompose the whole player +
+            // panel twice a second. Live values still
+            // drive persist/stall below; display
+            // state catches up on panel close.
+            val panelOpenNow = settingsOpen ||
+                sourcesOpen || episodesOpen
+            if (!panelOpenNow) {
+                positionMs = if (
+                    carriedPlaceMs > livePos + 2_000L &&
+                    !exoPlayer.isPlaying &&
+                    (buffering || loading)
+                ) {
+                    carriedPlaceMs
+                } else {
+                    livePos
+                }
+                bufferedMs = exoPlayer.bufferedPosition
+                    .coerceAtLeast(0L)
+                durationMs = exoPlayer.duration
+                    .takeIf { it != C.TIME_UNSET }
+                    ?.coerceAtLeast(0L) ?: 0L
+            }
+            ticks++
+            if (ticks % 10 == 0 && exoPlayer.isPlaying) {
+                persist(
+                    livePos,
+                    exoPlayer.duration
+                        .takeIf { it != C.TIME_UNSET }
+                        ?.coerceAtLeast(0L) ?: 0L
+                )
+            }
+            // Stall watchdog (1.17.3): progress is the
+            // position MOVING while the player should be
+            // playing — playWhenReady set, not ended or
+            // idle, no error up, no resolve in flight, no
+            // resume choice holding playback. Anything else
+            // (paused, ended, held) resets the clock, so
+            // the watchdog can only fire on a stream that
+            // owes the viewer motion and gives none.
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            if (exoPlayer.volume == 0f && volumeLevel > 0f) applyVolumeLegs(volumeLevel, boostMb, false)
+            val (nextWatchdog, watchdogAction) = watchdogState.evaluate(
+                nowMs = nowMs,
+                playing = exoPlayer.playWhenReady,
+                buffering = buffering || loading,
+                positionMs = livePos,
+                paused = explicitUserPaused,
+                defer = streamError != null ||
+                    resumePrompt != null || unlockPending != null,
+                explicitUserPaused = explicitUserPaused,
+                playbackSpeed = exoPlayer.playbackParameters.speed,
+                isLive = exoPlayer.isCurrentMediaItemLive
+            )
+            if (nextWatchdog.advanceProven &&
+                !watchdogState.advanceProven &&
+                servingSourceId != 0L) {
+                ExtensionBridge.noteAdvanceProof(
+                    servingSourceId)
+            }
+            watchdogState = nextWatchdog
+            when (watchdogAction) {
+                WatchdogAction.REPREPARE_SAME_LINK -> {
+                    val link = videos.getOrNull(currentIndex)
+                    if (link != null && !localMode) {
+                        playerNote =
+                            "Stream stopped loading — retrying"
+                        prepare(link, livePos, exoPlayer.playWhenReady)
+                    }
+                }
+                WatchdogAction.DROP_QUALITY -> {
+                    // 1080 -> 720 -> 480 before failover.
+                    val curH = exoPlayer.videoFormat
+                        ?.height ?: 1080
+                    val nextH = when {
+                        curH > 720 -> 720
+                        curH > 480 -> 480
+                        else -> 360
+                    }
+                    exoPlayer.trackSelectionParameters =
+                        exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setMaxVideoSize(
+                                nextH * 16 / 9, nextH)
+                            .build()
+                    playerNote =
+                        "Stream is slow — trying ${nextH}p"
+                    // In place (1.23.36): prepare() clears
+                    // max size, undoing the drop. ABR
+                    // switches down without reprepare.
+                }
+                WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
+                    pendingPickJob?.cancel()
+                    resolveJob?.cancel()
+                    loading = false
+                    buffering = false
+                    handleStall(blackStream = !firstFrameRendered)
+                }
+                WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK -> {
+                    if (!softwareRetryUsed && !localMode) {
+                        softwareRetryUsed = true
+                        val link = videos.getOrNull(currentIndex)
+                        if (link != null) {
+                            val oldPlayer = exoPlayer
+                            val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
+                            val newPlayer = buildPlayer(softwareDecoders = true)
+                            playerListenerRef?.let { l ->
+                                oldPlayer.removeListener(l)
+                                newPlayer.addListener(l)
+                            }
+                            exoPlayer = newPlayer
+                            prepare(link, resumePos, true)
+                            oldPlayer.release()
+                        }
+                    }
+                }
+                WatchdogAction.FAILOVER_NEXT_SERVER -> {
+                    handleStall(blackStream = !firstFrameRendered)
+                }
+                WatchdogAction.NONE -> Unit
+            }
+            // Tracks-ready settle (reviewer P1): empty
+            // groups become settled-empty only after the
+            // playing settle window.
+            checkTracksSettle()
+            // Cue heal (row 128): selected-but-dead text
+            // track check, same half-second heartbeat.
+            checkSubtitleCueHeal()
+            // No-subtitle note (1.22.16): zero text tracks
+            // after the settle window, same heartbeat.
+            checkNoSubtitleNote()
+        }
+    }
 
     fun fmt(ms: Long): String {
         if (ms <= 0) return "0:00"
@@ -8715,7 +12008,17 @@ internal class PlayerController(
         val sec = s % 60
         return "%d:%02d".format(m, sec)
     }
-    var sleepSelection: Int = 0
+
+    // Sleep timer (1.16.0): the settings panel speaks in
+    // selections — 0 = Off, >0 = minutes, -1 = end of episode —
+    // and the chrome speaks in one line of text. A duration pick
+    // sets a fresh absolute end time (re-picking resets the
+    // clock); Off clears both shapes in one press.
+    val sleepSelection = when {
+        sleepAtEpisodeEnd -> -1
+        sleepEndAtMs != null -> sleepMinutes
+        else -> 0
+    }
     fun applySleep(sel: Int) {
         when {
             sel < 0 -> {
@@ -8736,30 +12039,502 @@ internal class PlayerController(
             }
         }
     }
-    var sleepLabel: String? = null
-    var currentLink: VideoLink? = null
-    var currentEffectiveType: String = ""
-    var currentTracksKey: String? = null
-    var tracksReady: Boolean = false
-    var rawSubtitleOptions: List<TrackOption> = emptyList()
-    var subtitleOptions: List<TrackOption> = emptyList()
-    var embeddedAudioOptions: List<TrackOption> = emptyList()
-    var externalAudioOptions: List<TrackOption> = emptyList()
-    var streamInfoSummary: String = ""
-    var unsupportedAudioNote: String = ""
-    var unsupportedSubtitleNote: String = ""
-    var effectiveVariantHeight: Int = 0
-    var playingManifestHeights: List<Int> = emptyList()
-    var variantOptions: List<VideoVariantOption> = emptyList()
-    var effectiveVariantBitrate: Int = 0
-    var effectiveVariantBitrateHeight: Int = 0
-    var bandwidthPin: Int = 0
-    var audioOptions: List<TrackOption> = emptyList()
-    var currentAudioLabel: String = ""
-    var currentSubLabel: String = ""
-    var embeddedAudioLangs: List<String> = emptyList()
-    var qualityTypes: List<String> = emptyList()
-    var currentQualityType: String? = null
+    val sleepLabel = when {
+        sleepAtEpisodeEnd -> "Sleep at end of episode"
+        sleepEndAtMs != null -> sleepRemainingMin?.let { "Sleep in $it min" } ?: "Sleep timer on"
+        else -> null
+    }
+
+    // Track sheet data (1.1.6) — derived from the stream's REAL
+    // track list plus the current link's separate audio files.
+    // Nothing is offered that is not actually there.
+    val currentLink = videos.getOrNull(currentIndex)
+    // The playing server's effective type (the one type
+    // truth): summary, panel note, hard suppression and
+    // the player note / Diagnostics all read this
+    // derivation. Local files have no server type — the
+    // panel keeps its "local" token for them.
+    val currentEffectiveType = if (localMode) {
+        ""
+    } else {
+        currentLink?.let { currentEffectiveSubType(it, tracks) }
+            ?: ""
+    }
+    // Tracks ready (reviewer P1): groups reported, or the
+    // empty-groups settle elapsed for THIS link. A bare
+    // non-null Tracks with no groups is not evidence of
+    // an empty subtitle list.
+    val currentTracksKey = currentLink?.let {
+        "$mediaId:$episodeNumber|${it.url}#$currentIndex"
+    }
+    val tracksReady = tracks?.groups?.isNotEmpty() == true ||
+        (currentTracksKey != null &&
+            tracksSettledLinkKey == currentTracksKey)
+    // Every supported text track, as reported.
+    val rawSubtitleOptions = tracks?.groups
+        ?.filter { it.type == C.TRACK_TYPE_TEXT }
+        ?.flatMapIndexed { gi, g ->
+            (0 until g.length)
+                .filter { g.isTrackSupported(it) }
+                .map { i ->
+                    val format = g.getTrackFormat(i)
+                        TrackOption(
+                        subtitleTrackLabel(format), g.isTrackSelected(i),
+                        g, i, format,
+                        // Snapshot key carries the playing
+                        // link (or "none"): group/index/
+                        // format ids recur across servers,
+                        // and a frozen snapshot must never
+                        // match the previous server's rows.
+                        key = "sub:" + subtitleSnapshotKey(
+                            currentLink, currentIndex
+                        ) + ":${g.mediaTrackGroup.id}:$i:" +
+                            (format.id ?: "")
+                    )
+                }
+        } ?: emptyList()
+    // Every subtitle track verbatim (1.23.25
+    // show-fully): no dedupe, no source-default twin
+    // hiding, no one-per-language collapse — the
+    // panel lists each track, unknown included.
+    // Selection logic reads the same list unchanged.
+    val subtitleOptions = rawSubtitleOptions
+    // While a separate audio file is merged in, IT is the audio —
+    // listing the embedded tracks would just describe that same
+    // file back, so the embedded list only shows for native audio.
+    val embeddedAudioOptions = if (audioPick >= 0) {
+        emptyList()
+    } else {
+        // Every embedded audio track verbatim: no
+        // same-language twin collapse.
+        tracks?.groups
+                ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+                ?.flatMapIndexed { gi, g ->
+                    (0 until g.length)
+                        .filter { g.isTrackSupported(it) }
+                        .map { i ->
+                            val format = g.getTrackFormat(i)
+                            TrackOption(
+                                audioTrackLabel(format), g.isTrackSelected(i),
+                                g, i, format, key = "aud:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
+                            )
+                        }
+                } ?: emptyList()
+    }
+    // External audio: every separate file verbatim.
+    // URL); same-language distinct files stay, disambiguated.
+    val externalAudioOptions =
+        currentLink?.audioUrls?.mapIndexed { idx, entry ->
+            TrackOption(
+                label = separateAudioLabel(entry.first),
+                selected = audioPick == idx,
+                externalAudioIndex = idx,
+                key = "ext:$idx:${entry.first}"
+            )
+        } ?: emptyList()
+    val streamInfoSummary = streamInfoPillSummary(tracks)
+    val unsupportedAudioNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_AUDIO)
+    val unsupportedSubtitleNote = unsupportedTrackSummary(tracks, C.TRACK_TYPE_TEXT)
+    // Resolution variants of the playing stream (Server
+    // tab): from Media3's track list only — no extra
+    // fetch for any server, playing or not.
+    // Effective pin height (1.23.22): a master+pin
+    // row playing pins its own height (Auto row =
+    // 0, pin cleared) on every road that prepared it
+    // — manual pick, failover, drain — without
+    // rewriting the viewer's remembered height; a
+    // plain stated row rides the remembered height.
+    val effectiveVariantHeight = currentLink?.let {
+        if (it.hasMasterPin) {
+            it.masterPinHeight ?: 0
+        } else {
+            variantManualHeight
+        }
+    } ?: variantManualHeight
+    val playingManifestHeights = remember(tracks, currentIndex, manifestTick) {
+        when (val manifest = exoPlayer.currentManifest) {
+            is HlsManifest -> manifest.multivariantPlaylist?.variants
+                ?.map { v ->
+                    if (v.format.height > 0) v.format.height
+                    else heightFromWidth(v.format.width)
+                }
+                ?.filter { it > 0 }.orEmpty()
+            is androidx.media3.exoplayer.dash.manifest.DashManifest ->
+                (0 until manifest.periodCount).flatMap { pi ->
+                    val period = manifest.getPeriod(pi)
+                    period.adaptationSets
+                        .filter { it.type == C.TRACK_TYPE_VIDEO }
+                        .flatMap { set -> set.representations }
+                        .map { rep ->
+                            if (rep.format.height > 0) rep.format.height
+                            else heightFromWidth(rep.format.width)
+                        }
+                }.filter { it > 0 }
+            else -> emptyList()
+        }
+    }
+    val variantOptions = manifestVariantOptions(
+        tracks, effectiveVariantHeight,
+        playingManifestHeights
+    )
+    // Narrow audio watchdog (1.23.25): only while
+    // actually playing with position advancing and
+    // NO supported audio selected. Buffering/slow
+    // start never triggers it, and a selected track
+    // is never flipped by a timer.
+    LaunchedEffect(
+        isPlaying, currentIndex, audioPick,
+        audioIntentRevision, tracks
+    ) {
+        if (!isPlaying) return@LaunchedEffect
+        val link = videos.getOrNull(currentIndex)
+            ?: return@LaunchedEffect
+        val watchKey = link.url + "|" + currentIndex +
+            "|" + audioIntentRevision + "|" + audioPick
+        if (audioWatchdogKey == watchKey) {
+            return@LaunchedEffect
+        }
+        val startPos = exoPlayer.currentPosition
+        delay(2_500L)
+        if (!isPlaying ||
+            exoPlayer.playbackState != Player.STATE_READY ||
+            exoPlayer.currentPosition <= startPos + 500L
+        ) {
+            return@LaunchedEffect
+        }
+        val audioGroups = exoPlayer.currentTracks.groups
+            .filter { it.type == C.TRACK_TYPE_AUDIO }
+        val supportedSelected = audioGroups.any { g ->
+            (0 until g.length).any {
+                g.isTrackSelected(it) &&
+                    g.isTrackSupported(it)
+            }
+        }
+        if (supportedSelected) return@LaunchedEffect
+        audioWatchdogKey = watchKey
+        if (audioGroups.isEmpty() &&
+            link.audioUrls.isNotEmpty() && audioPick < 0
+        ) {
+            // Video-only item but a separate dub file
+            // exists: force-merge it, ignoring old
+            // original-audio memory for this intent.
+            val idx = dubAudioPickIndex(
+                link.audioUrls.map { it.first },
+                listOfNotNull(
+                    manualAudioLang?.takeIf { it != "orig" },
+                    prefAudioLang.takeIf { it.isNotBlank() }
+                )
+            ).takeIf { it >= 0 } ?: 0
+            audioPick = idx
+            mergeFallbackUsed = false
+            mergeHeardRetryUsed = false
+            prepare(
+                link,
+                maxOf(
+                    exoPlayer.currentPosition
+                        .coerceAtLeast(0L),
+                    pendingSeekMs
+                ),
+                exoPlayer.playWhenReady
+            )
+            return@LaunchedEffect
+        }
+        val firstSupported = audioGroups.firstNotNullOfOrNull { g ->
+            (0 until g.length).firstOrNull {
+                g.isTrackSupported(it)
+            }?.let { g to it }
+        }
+        if (firstSupported != null) {
+            exoPlayer.trackSelectionParameters =
+                exoPlayer.trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(
+                        C.TRACK_TYPE_AUDIO, false
+                    )
+                    .setOverrideForType(
+                        TrackSelectionOverride(
+                            firstSupported.first
+                                .mediaTrackGroup,
+                            listOf(firstSupported.second)
+                        )
+                    )
+                    .build()
+        } else {
+            // No bridge async track-recovery trigger
+            // exists to call here (1.23.37 check:
+            // recoverMissingTracks is private to the
+            // extraction road) — say it plainly and
+            // leave the server choice to the viewer,
+            // never a silent server swap.
+            playerNote = "No audio track on this server"
+        }
+    }
+    // Re-apply the effective pin height once per link,
+    // when the new stream's variants land. Single-variant
+    // streams need no override (nothing to pin); the key
+    // is only claimed once a real choice existed, so a
+    // late-arriving variant list still gets its pick.
+    // Exact bitrate tapped on this link (or stated by
+    // its master+pin row): that exact track only.
+    val effectiveVariantBitrate = currentLink?.let {
+        if (it.hasMasterPin &&
+            (it.masterPinHeight ?: 0) > 0
+        ) {
+            it.bitrate ?: 0
+        } else if (
+            variantManualBitrateLinkKey ==
+                currentTracksKey
+        ) {
+            variantManualBitrate
+        } else {
+            0
+        }
+    } ?: 0
+    val effectiveVariantBitrateHeight =
+        currentLink?.let {
+            if (it.hasMasterPin &&
+                (it.masterPinHeight ?: 0) > 0
+            ) {
+                it.masterPinHeight ?: 0
+            } else if (
+                variantManualBitrateLinkKey ==
+                    currentTracksKey
+            ) {
+                variantManualBitrateHeight
+            } else {
+                effectiveVariantHeight
+            }
+        } ?: effectiveVariantHeight
+    LaunchedEffect(
+        tracks, currentIndex, effectiveVariantHeight,
+        effectiveVariantBitrate
+    ) {
+        if (effectiveVariantHeight <= 0 &&
+            effectiveVariantBitrate <= 0
+        ) {
+            return@LaunchedEffect
+        }
+        val linkKey = currentTracksKey
+            ?: return@LaunchedEffect
+        if (appliedVariantLinkKey == linkKey) {
+            return@LaunchedEffect
+        }
+        val options = videoVariantOptions(
+            tracks, effectiveVariantHeight
+        )
+        if (options.size <= 1) return@LaunchedEffect
+        // Exact bitrate/track when the tap stated one:
+        // no exact row yet = wait unclaimed, never pin
+        // the nearest bitrate (review blocker).
+        val target = if (effectiveVariantBitrate > 0) {
+            exactVariantOption(
+                options, effectiveVariantBitrateHeight,
+                effectiveVariantBitrate
+            )
+        } else {
+            options.firstOrNull { it.selected }
+        } ?: return@LaunchedEffect
+        val group = target.group ?: return@LaunchedEffect
+        appliedVariantLinkKey = linkKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        group.mediaTrackGroup,
+                        listOf(target.trackIndex)
+                    )
+                )
+                .build()
+    }
+    // Bandwidth-only master row playing: pin the
+    // EXACT-bitrate video track on the master once
+    // variants land (same claim discipline as the
+    // height pin above — a single-variant stream
+    // needs no override and stays unclaimed, and no
+    // exact track yet stays unclaimed too).
+    val bandwidthPin = currentLink?.takeIf {
+        it.hasMasterPin && (it.masterPinHeight ?: 0) < 0
+    }?.bitrate ?: 0
+    LaunchedEffect(tracks, currentIndex, bandwidthPin) {
+        if (bandwidthPin <= 0) return@LaunchedEffect
+        val linkKey = currentTracksKey
+            ?: return@LaunchedEffect
+        if (appliedVariantLinkKey == linkKey) {
+            return@LaunchedEffect
+        }
+        val target = exactVideoTrackByBitrate(
+            tracks, bandwidthPin
+        ) ?: return@LaunchedEffect
+        appliedVariantLinkKey = linkKey
+        exoPlayer.trackSelectionParameters =
+            exoPlayer.trackSelectionParameters.buildUpon()
+                .setOverrideForType(
+                    TrackSelectionOverride(
+                        target.first.mediaTrackGroup,
+                        listOf(target.second)
+                    )
+                )
+                .build()
+    }
+    val audioOptions = buildList {
+        if (currentLink?.audioUrls?.isNotEmpty() == true) {
+            // Embedded rows ARE the video's own audio,
+            // so no synthetic Original row beside them;
+            // Original appears only while a separate
+            // file is merged in (embedded list hidden)
+            // as the way back.
+            // embedded is the same choice — the
+            // in-stream track wins, no twin row.
+            if (audioPick >= 0) {
+                add(
+                    TrackOption(
+                        label = "Original audio (in the video)",
+                        selected = false,
+                        externalAudioIndex = -1,
+                        key = "ext:-1:original"
+                    )
+                )
+            }
+            // Every separate file shows, even beside a
+            // same-language embedded track.
+            addAll(externalAudioOptions)
+        }
+        addAll(embeddedAudioOptions)
+    }
+
+    // The settings sheet's two summary rows (study A12, 1.1.9):
+    // "Audio — {what's playing}" and "Subtitles — {what's chosen}",
+    // each naming its current value before it is opened.
+    val currentAudioLabel = when {
+        audioPick >= 0 -> externalAudioOptions
+            .firstOrNull { it.externalAudioIndex == audioPick }?.label
+            ?: "Separate audio file"
+        else -> embeddedAudioOptions.firstOrNull { it.selected }?.label
+            ?: currentLink?.audioUrls?.singleOrNull()?.first
+                ?.takeIf { it.isNotBlank() }
+            ?: if (currentLink?.audioUrls?.isNotEmpty() == true) {
+                "Audio track"
+            } else if (tracksReady && embeddedAudioOptions.size == 1) {
+                // One verified track, language unstated:
+                // say so plainly, never a bare "Default"
+                // that reads like a missing choice.
+                "One audio track (language not stated)"
+            } else {
+                "Default"
+            }
+    }
+    // Honest summary (1.22.7, row 70): never claim soft subs
+    // the stream doesn't carry. Hard server (effective
+    // type) / settled-empty text tracks say so; "first
+    // soft sub" only when a soft track exists. Off outranks
+    // the empty claim: the viewer's own choice is the
+    // summary, and the panel note names the empty list —
+    // hiding Off behind "None" is how it trapped.
+    // Precedence (review blocker): manual track and
+    // Off are the viewer's choice and outrank a hard /
+    // settled-none server claim; the show's remembered
+    // Off counts unless a manual pick this session
+    // superseded it. One pure helper, exact fixtures.
+    val currentSubLabel = subtitleSummaryLabel(
+        hardSubbed = currentEffectiveType == "hard",
+        subPref = subPref,
+        intentOff = subtitleIntentOff(),
+        manualThisSession = manualSubtitleThisSession,
+        tracksReady = tracksReady,
+        selectedLabel = subtitleOptions
+            .firstOrNull { it.selected }?.label,
+        hasOptions = subtitleOptions.isNotEmpty(),
+        hasStatedFiles =
+            currentLink?.subtitleUrls?.isNotEmpty()
+                == true
+    )
+
+    // Effective quality types (1.22.11, row 98): parsed
+    // type, else the link's own files, else — current
+    // link only — the embedded tracks this stream
+    // reported, else the remembered type for this
+    // source+server. Embedded evidence is read only while
+    // the video's OWN audio plays (audioPick < 0): a
+    // merged separate dub file would otherwise "prove"
+    // Dub for a soft-sub server.
+    val embeddedAudioLangs = if (audioPick < 0) {
+        tracks?.groups
+            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
+            ?.flatMap { g ->
+                (0 until g.length).map { i ->
+                    val format = g.getTrackFormat(i)
+                    format.language ?: format.label ?: ""
+                }
+            } ?: emptyList()
+    } else {
+        emptyList()
+    }
+    val qualityTypes = videos.mapIndexed { idx, link ->
+        effectiveSubType(
+            link = link,
+            embeddedTextTracks = idx == currentIndex &&
+                audioPick < 0 && subtitleOptions.isNotEmpty(),
+            embeddedAudioLangs = if (idx == currentIndex) {
+                embeddedAudioLangs
+            } else {
+                emptyList()
+            },
+            remembered = rememberedQualityTypes[
+                qualityTypeMemoryKey(
+                    activeSourceName, link.quality, link.url
+                )
+            ] ?: ""
+        )
+    }
+    // Take the type from embedded proof (row 98): when the playing
+    // link's type was unknown to the source's words but
+    // its own tracks proved it, remember it for this
+    // source+server. Never from a manual pick.
+    val currentQualityType = qualityTypes.getOrNull(currentIndex)
+    LaunchedEffect(
+        currentQualityType, currentLink?.quality,
+        activeSourceName, currentIndex
+    ) {
+        val link = currentLink ?: return@LaunchedEffect
+        val type = currentQualityType ?: return@LaunchedEffect
+        if (link.subType.isNotEmpty() || type.isEmpty()) {
+            return@LaunchedEffect
+        }
+        // Only embedded-track proof teaches: the link's own
+        // files / an old memory re-deriving itself must not
+        // refresh the entry as if newly proven.
+        val fromEmbedded = link.subtitleUrls.isEmpty() &&
+            link.audioUrls.none { audioTrackIsDub(it.first) }
+        if (!fromEmbedded) return@LaunchedEffect
+        // A manual intent recorded while the type was
+        // unstated takes the proved type for its own row.
+        playbackIntent?.takeIf { intent ->
+            intent.type.isEmpty() &&
+                intent.server.isNotBlank() &&
+                intent.server.equals(
+                    intentServerName(link, type),
+                    ignoreCase = true
+                ) &&
+                intent.resolution == videoLinkResolution(link)
+        }?.let { persistPlaybackIntent(it.copy(type = type)) }
+        val key = qualityTypeMemoryKey(
+            activeSourceName, link.quality, link.url
+        )
+        if (rememberedQualityTypes[key] == type) {
+            return@LaunchedEffect
+        }
+        val updated = (rememberedQualityTypes + (key to type))
+            .entries.toList().takeLast(200)
+            .associate { it.key to it.value }
+        rememberedQualityTypes = updated
+        prefs.edit()
+            .putString(
+                "player_quality_type_memory",
+                encodeQualityTypeMemory(updated)
+            )
+            .apply()
+    }
 
     /**
      * Resolution pick from the Quality panel: [height] 0 =
@@ -8769,6 +12544,7 @@ internal class PlayerController(
      * (setOverrideForType replaces only the video type),
      * so hard/soft/dub and Dub intent ride through. The
      * height is remembered for later episodes/servers.
+     */
     fun selectVariant(
         height: Int, bitrate: Int = 0,
         persist: Boolean = true
@@ -8845,9 +12621,9 @@ internal class PlayerController(
     }
 
     /** Bandwidth-only quality pick: pin the EXACT
-     * bitrate track on the master (height was never
-     * stated, so no height is invented or remembered;
-     * no nearest-bitrate substitution). */
+     *  bitrate track on the master (height was never
+     *  stated, so no height is invented or remembered;
+     *  no nearest-bitrate substitution). */
     fun selectVariantByBitrate(bitrate: Int?) {
         val label = plainBitrateLabel(bitrate)
             ?: "Quality not stated"
@@ -8907,7 +12683,7 @@ internal class PlayerController(
         // audio memory below (rememberAudio), keyed for
         // source-only shows as well as AniList ones.
         updateIntentAudio(manualAudioLang)
-        // Per-show memory is written BEFORE any
+        // Per-show memory (1.2.0, R5) is written BEFORE any
         // re-prepare, so the once-per-item application that the
         // prepare triggers re-applies THIS choice, never a stale
         // one. Separate-file audio is remembered by language (its
@@ -8934,7 +12710,7 @@ internal class PlayerController(
                     .buildUpon()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO).build()
-                // root cause (sub/dub switch does
+                // 1.22.6 root cause (owner: sub/dub switch does
                 // nothing / video stuck): this used the ticker's
                 // positionMs + isPlaying. isPlaying is FALSE
                 // while buffering even when the viewer wants
@@ -8997,10 +12773,10 @@ internal class PlayerController(
 
     fun selectSubtitleMode(mode: String) {
         // Changing subtitles must NEVER stop playback or move
-        // the position (check): capture play intent and
+        // the position (owner proof): capture play intent and
         // restore it after the track parameters land.
         val wasPlayWhenReady = exoPlayer.playWhenReady
-        // A deliberate pick gets a fresh cue watch:
+        // A deliberate pick gets a fresh cue watch (row 128):
         // yesterday's dead twin must not block today's choice.
         cueHealAttempts = 0
         cueTriedTrackKeys = emptySet()
@@ -9020,11 +12796,11 @@ internal class PlayerController(
         // the per-show subtitle memory below carries it.
         updateIntentSubtitle(mode)
         prefs.edit().putString(PlayerPrefs.KEY_SUB_PREF, mode).apply()
-        // The same choice is this show's memory.
+        // The same choice is this show's memory (1.2.0, R5).
         showSubKey?.let { prefs.edit().putString(it, mode).apply() }
         // The once-per-item guard must not swallow the viewer's own
         // tap: mark this item + text-track set applied, then apply
-        // right now.
+        // right now (1.22.13 key shape — see subtitleApplyKey).
         appliedSubPrefKey = subtitleApplyKey(currentLink, currentIndex, tracks)
         applySubtitlePref(tracks)
         if (wasPlayWhenReady && !exoPlayer.playWhenReady) {
@@ -9043,7 +12819,7 @@ internal class PlayerController(
         selectSubtitleMode("track:" + trackKey(format))
     }
 
-    // ---- Option A row consumers ----
+    // ---- 1.22.6 Option A row consumers ----
     // Decoder: rebuild the player instance with the other codec
     // selector (a built ExoPlayer cannot swap selectors), same
     // link/position/play intent — the C-B7 retry's mechanism,
@@ -9088,25 +12864,58 @@ internal class PlayerController(
     // Download this episode through the real engine (AniList
     // road). No AniList identity = no honest download row.
     fun downloadThisEpisode() {
-        val mid = args.mediaId
-        if (mid == null || mid <= 0 || args.localMode) {
+        val mid = mediaId
+        if (mid == null || mid <= 0 || localMode) {
             playerNote = "Download this episode from its show page."
             return
         }
         com.xanyme.app.data.DownloadEngine.enqueueAniList(
             context = context,
             mediaId = mid,
-            title = args.title,
-            coverUrl = args.coverUrl,
-            episodeNumber = args.episodeNumber,
-            episodeTitle = args.episodeLabel,
+            title = title,
+            coverUrl = coverUrl,
+            episodeNumber = episodeNumber,
+            episodeTitle = episodeLabel,
             preferredSourceId = activeSourceKeyState
         )
-        playerNote = "Downloading ${args.episodeLabel} — see Downloads"
+        playerNote = "Downloading $episodeLabel — see Downloads"
         settingsOpen = false
     }
-    var skipMatched: List<com.xanyme.app.data.SkipInterval> = emptyList()
-    var activeSkip: com.xanyme.app.data.SkipInterval? = null
+
+    // Skip intervals, length-matched against the stream's real
+    // duration (1.3.0, Part B): until the duration is known the
+    // raw results match NOTHING — an unverifiable timestamp is
+    // never acted on. The active interval is the one the play
+    // head sits inside right now.
+    val skipMatched = remember(skipRaw, durationMs) {
+        if (durationMs > 0) {
+            com.xanyme.app.data.SkipTimes.match(skipRaw, durationMs / 1000.0)
+        } else {
+            emptyList()
+        }
+    }
+    // 1.17.1 (Defect 5 corrected): the pill serves the
+    // OPENING and ENDING songs only — recap intervals stay
+    // matched (the seek bar still marks them) but never
+    // raise the pill; the owner's rule is Skip OP / Skip ED.
+    val activeSkip = com.xanyme.app.data.SkipTimes.activeAt(
+        skipMatched.filter { it.type != "recap" },
+        positionMs / 1000.0
+    )
+    // When the pill's interval ends while the pill holds focus,
+    // focus goes home to the seek bar — it never dies with the
+    // pill (see skipPillFocused). 1.22.8 (row 78): the pill
+    // only exists while the controls show, so the seek bar is
+    // claimed only then; with controls hidden the anchor
+    // already holds focus (anchorParked) and a claim here
+    // would target a disposed seek bar.
+    LaunchedEffect(activeSkip) {
+        if (activeSkip != null) lastSkip = activeSkip
+        if (activeSkip == null && skipPillFocused) {
+            skipPillFocused = false
+            if (controlsVisible) seekGate.claim()
+        }
+    }
     // Auto window: starts once per segment, exactly
     // 10 s of PLAYING time (fresh review: the old clock
     // ran while paused, and the awaited focus claim
@@ -9114,8 +12923,58 @@ internal class PlayerController(
     // the controls. Focus guarantee is the separate
     // effect below; window end hands focus back to the
     // anchor so it never dies with the pill.
-    val isPlayingNow get() = isPlaying
-    val controlsVisibleNow get() = controlsVisible
+    val isPlayingNow by rememberUpdatedState(isPlaying)
+    val controlsVisibleNow by rememberUpdatedState(controlsVisible)
+    LaunchedEffect(activeSkip?.let { "${it.type}:${it.startSec}:${it.endSec}" }) {
+        val iv = activeSkip
+        if (iv == null) {
+            skipAutoWindow = false
+            skipWindowKey = null
+            return@LaunchedEffect
+        }
+        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
+        if (key == skipWindowKey) return@LaunchedEffect
+        skipWindowKey = key
+        if (autoSkipFor(iv.type) ||
+            prefSkipMode == PlayerPrefs.SKIP_MODE_OFF
+        ) {
+            return@LaunchedEffect
+        }
+        skipAutoWindow = true
+        var remainingMs = 10_000L
+        var lastTick = android.os.SystemClock.uptimeMillis()
+        while (remainingMs > 0L) {
+            kotlinx.coroutines.delay(50L)
+            val now = android.os.SystemClock.uptimeMillis()
+            if (isPlayingNow) remainingMs -= (now - lastTick)
+            lastTick = now
+        }
+        skipAutoWindow = false
+        if (skipPillFocused && !controlsVisibleNow) {
+            skipPillFocused = false
+            if (isTv) controlsAnchorGate.claim()
+        }
+    }
+    // Focus guarantee during the window (fresh review):
+    // OK must work whether controls were up or down at
+    // segment start. Controls hidden + window open + no
+    // overlay = Skip holds focus. Controls auto-hiding
+    // mid-window re-runs this and claims Skip; a panel
+    // closing mid-window does too. Deliberate Down off
+    // the pill does not re-run it (no key change), so
+    // escape stays escape.
+    LaunchedEffect(
+        skipAutoWindow, controlsVisible, settingsOpen,
+        sourcesOpen, episodesOpen, nextCardVisible, screenLocked
+    ) {
+        if (isTv && skipAutoWindow && !controlsVisible &&
+            !screenLocked && !settingsOpen && !sourcesOpen &&
+            !episodesOpen && !nextCardVisible &&
+            !skipGate.isFocused
+        ) {
+            skipGate.claim(1_500L)
+        }
+    }
     // Auto-skip (Round 1): with the Settings switch on, entering
     // a matched opening/ending segment seeks straight to its end
     // — once per segment per episode open, only while actually
@@ -9124,216 +12983,257 @@ internal class PlayerController(
     // (see the pill layer's visibility), so nothing can steal
     // or strand the remote. Off (the default), the manual pill
     // behaves exactly as shipped.
-    var autoSkippedKeys by  mutableStateOf<Set<String>>(emptySet())
+    var autoSkippedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(
+        activeSkip, prefAutoSkipOp, prefAutoSkipEd,
+        prefSkipMode, isPlaying
+    ) {
+        val iv = activeSkip ?: return@LaunchedEffect
+        if (!autoSkipFor(iv.type) || !isPlaying) return@LaunchedEffect
+        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
+        // Auto once (Patch F3) skips the first entry per
+        // episode open — the shipped behaviour; Auto
+        // skips every entry. This effect is keyed by the
+        // active segment, so Auto cannot loop in place.
+        if (prefSkipMode == PlayerPrefs.SKIP_MODE_AUTO_ONCE) {
+            if (key in autoSkippedKeys) return@LaunchedEffect
+            autoSkippedKeys = autoSkippedKeys + key
+        }
+        // Landing pad + clamp in one place (SkipTimes.landingMs).
+        val endMs = com.xanyme.app.data.SkipTimes.landingMs(iv, durationMs)
+        exoPlayer.seekToSkipLanding(endMs)
+        positionMs = endMs
+        playerNote = when (iv.type) {
+            "op", "mixed-op" -> "Skipped intro"
+            "ed", "mixed-ed" -> "Skipped ending"
+            else -> "Skipped"
+        }
+    }
 
-
-    // Lights-down (Crunchyroll study A7, ): the player comes
+    // Lights-down (Crunchyroll study A7, 1.1.9): the player comes
     // up FROM black — a 250 ms fade that runs concurrently with
     // buffering and never delays the first frame; it only covers
     // the surface while the stream spins up.
-    var lightsUp by  mutableStateOf(false)
+    var lightsUp by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { lightsUp = true }
+    val lightsAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (lightsUp) 0f else 1f,
+        // Patch D: 250 ms On, 80 ms Reduced, snap Off —
+        // never delays the first frame in any mode.
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .exit(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
+        label = "lightsDown"
+    )
 
-    var lightsAlpha: Float = 1f
-    var chromeWanted: Boolean = false
-    // : chrome visible + no overlay => focus lives
+    // Material 3 chrome motion (1.5.0): the controls used to
+    // SNAP — composed and disposed by a bare `if`, no
+    // transition at all (the owner's "no smoothness, no
+    // animations"). The PHONE chrome rides one animated progress
+    // on the M3 tokens (300 ms Emphasized Decelerate in,
+    // 200 ms Emphasized Accelerate out): the top bar fades and
+    // settles down 16dp, the bottom bar fades and rises 16dp,
+    // the centre cluster fades and scales from 96%. The
+    // composition lingers for the exit (chromeMounted) — the
+    // same linger the lights-down layer uses — and the focus
+    // machinery is untouched: the anchor parks the moment
+    // controlsVisible flips, exactly as before; a fading bar
+    // never holds focus hostage. The TV chrome's visibility
+    // rides the transitions pack's TvPlayerChrome instead
+    // (1.16.0, at the chrome's call site below); [chromeWanted]
+    // is the one visibility truth both motions read.
+    // Phone (1.23.4): player chrome never shows under an
+    // open panel — seek bar, doors and centre controls
+    // bleeding around/through the sheet was the overlap
+    // in the owner's video. Closing the panel brings the
+    // chrome back (controlsVisible never flipped). TV
+    // chrome behaviour is unchanged.
+    val chromeWanted = controlsVisible && !nextCardVisible && !screenLocked && !inPip && !loading && streamError == null && resumePrompt == null && !externalReturnAskOpen && !externalBounceOpen && !externalBounceOpen && externalMessage == null && externalPickerChoices == null &&
+        (isTv || (!settingsOpen && !episodesOpen && !sourcesOpen))
+    // 1.22.2: chrome visible + no overlay => focus lives
     // on the seek bar (counted gate), never stranded on
     // the full-screen anchor. Overlay close re-runs this
     // and lands back on the seek bar; navigating pills
     // does not re-run it (keys unchanged while open).
     // Live reads for the verified claim's stillWanted
-    // guard: the retry must stand down
+    // guard (1.22.11, row 97): the retry must stand down
     // the moment a panel reopens, the chrome hides, or
     // the viewer lands somewhere deliberate (pill rows /
     // Skip) — and must NOT stand down for a key that was
     // lost inside the exiting panel.
-    val chromeWantedNow get() = chromeWanted
-    val settingsOpenNow get() = settingsOpen
-    val sourcesOpenNow get() = sourcesOpen
-    val episodesOpenNow get() = episodesOpen
-    val nextCardNow get() = nextCardVisible
-    val skipWindowNow get() = skipAutoWindow
-    val skipFocusedNow get() = skipPillFocused
-    val pillFocusedNow get() = tvPillFocused
-    var chromeMounted by  mutableStateOf(false)
-
-    var playerNoteAlpha: Float = 0f
-    var chromeProgress: Float = 0f
+    val chromeWantedNow by rememberUpdatedState(chromeWanted)
+    val settingsOpenNow by rememberUpdatedState(settingsOpen)
+    val sourcesOpenNow by rememberUpdatedState(sourcesOpen)
+    val episodesOpenNow by rememberUpdatedState(episodesOpen)
+    val nextCardNow by rememberUpdatedState(nextCardVisible)
+    val skipWindowNow by rememberUpdatedState(skipAutoWindow)
+    val skipFocusedNow by rememberUpdatedState(skipPillFocused)
+    val pillFocusedNow by rememberUpdatedState(tvPillFocused)
+    LaunchedEffect(chromeWanted, settingsOpen, sourcesOpen, episodesOpen, isTv) {
+        if (isTv && chromeWanted && !settingsOpen &&
+            !sourcesOpen && !episodesOpen && !nextCardVisible &&
+            // Key-wake during the skip window must not
+            // steal focus off Skip (fresh review).
+            !(skipAutoWindow && skipPillFocused)
+        ) {
+            // Verified + bounded retry (row 97): covers
+            // EVERY panel close — settings (exit linger),
+            // quality/audio/subs (settings sections),
+            // episodes and sources (same-frame unmount) —
+            // manual, Back and the 15 s auto-close alike,
+            // because all of them flip these same flags.
+            claimFocusVerified(seekGate) {
+                chromeWantedNow && !settingsOpenNow &&
+                    !sourcesOpenNow && !episodesOpenNow &&
+                    !nextCardNow && !pillFocusedNow &&
+                    !(skipWindowNow && skipFocusedNow)
+            }
+        }
+    }
+    // 1.22.8 (row 78): the skip pill rides the chrome now, so
+    // hiding the controls (tap off, 5 s auto-hide, lock, PiP,
+    // loading/error/resume) hides the pill in the same frame.
+    // A hidden pill must never hold or steal D-pad focus: if
+    // it held focus, hand it to the always-composed anchor
+    // (the controls-hidden resting place — anchorParked also
+    // claims it on tap-off/auto-hide; this covers the hides
+    // anchorParked does not, e.g. loading while controls were
+    // up). Overlays that own focus (settings/episodes/sources,
+    // next card, resume prompt) are never stolen from — the
+    // pill is gated off under them already, so it cannot be
+    // the focused node then. The pill never claims focus on
+    // reappear (1.17.9); controls returning claim the seek
+    // bar via the effect above.
+    LaunchedEffect(chromeWanted) {
+        if (!chromeWanted) tvPillFocused = false
+    }
+    LaunchedEffect(chromeWanted) {
+        if (!chromeWanted && skipPillFocused && !skipAutoWindow) {
+            skipPillFocused = false
+            if (isTv && !settingsOpen && !sourcesOpen &&
+                !episodesOpen && !nextCardVisible &&
+                resumePrompt == null
+            ) {
+                controlsAnchorGate.claim()
+            }
+        }
+    }
+    var chromeMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(chromeWanted) {
+        if (chromeWanted) {
+            chromeMounted = true
+        } else if (!isTv) {
+            // Phone one-visibility truth (1.22.34): no
+            // lingering invisible-but-tappable chrome —
+            // Back/Source/Settings/transport show and
+            // hide together with the tap, stable shape.
+            chromeMounted = false
+        } else {
+            delay(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .durationFor(
+                        com.xanyme.app.ui.theme.XMotion.mode,
+                        com.xanyme.app.ui.theme.MotionPolicy.FOCUS_MS
+                    ).toLong()
+            )
+            chromeMounted = false
+        }
+    }
+    // The player note's own alpha (1.22.9 fresh review):
+    // a failover / playing note must stay readable
+    // when the controls auto-hide — it used to ride
+    // chromeProgress inside the chrome block, so the very
+    // news it carried faded with the bars. Lock and PiP
+    // still suppress it (only Unlock shows on a locked
+    // screen); loading/error/resume keep their own words.
+    val playerNoteAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (playerNote != null && !screenLocked &&
+            !inPip && !loading && streamError == null &&
+            resumePrompt == null &&
+            !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
+            externalPickerChoices == null
+        ) {
+            1f
+        } else {
+            0f
+        },
+        animationSpec = com.xanyme.app.ui.theme.XMotion
+            .enter(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
+        label = "playerNote"
+    )
+    // Patch D player controls: fade token (240 in /
+    // 160 out, Reduced 80, Off snap); travel below is
+    // gated to On. Input/play/seek never wait on it.
+    val chromeProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (chromeWanted) 1f else 0f,
+        animationSpec = if (chromeWanted) {
+            com.xanyme.app.ui.theme.XMotion.enter(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .PLAYER_ENTER_MS
+            )
+        } else {
+            com.xanyme.app.ui.theme.XMotion.exit(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .PLAYER_EXIT_MS
+            )
+        },
+        label = "playerChrome"
+    )
     // The settings panel gets the same treatment: mounted for
     // its exit, sliding in from the end edge as it fades.
-    var panelMounted by  mutableStateOf(false)
-
-    var panelProgress: Float = 0f
-}
-
-/**
- * Unlock doors + finished/cancelled unlock retry
- * . Collects the
- * recorded door, the finished unlock and the
- * pending panel state itself; everything else
- * rides on [c].
-@Composable
-internal fun PlayerUnlockEffect(c: PlayerController) {
-
-    // Second-domain Unlock door adoption: the bridge
-    // records a door when a player stream failure carries
-    // a valid marker host. Only a door recorded while
-    // THIS core lives, for THIS show and episode, is
-    // adopted — identity is the media id / episode URL
-    // the door carries, never episode number alone, so
-    // a stale door from an earlier play, a download tap
-    // or a source test never surfaces here (
-    // P1; downloads/self-test record no door at all).
-    // Adoption only shows the door and says why;
-    // failover playback (or the error view) carries on
-    // exactly as before.
-    val recordedDoor by com.xanyme.app.data.SourceWebUnlock
-        .videoServerDoor.collectAsState()
-    var handledDoorNonce by remember {
-        mutableStateOf(recordedDoor?.nonce ?: 0L)
-    }
-    LaunchedEffect(recordedDoor) {
-        val door = recordedDoor ?: return@LaunchedEffect
-        if (door.nonce == handledDoorNonce) {
-            return@LaunchedEffect
-        }
-        handledDoorNonce = door.nonce
-        if (c.args.localMode ||
-            !com.xanyme.app.data.UnlockHostMarker.doorBelongs(
-                doorMediaId = door.mediaId,
-                doorEpisodeUrl = door.episodeUrl,
-                doorEpisodeNumber = door.episodeNumber,
-                mediaId = c.args.mediaId,
-                episodeNumber = c.args.episodeNumber,
-                knownEpisodeUrls = setOf(
-                    c.args.identityEpisodeUrl, c.servingEpisodeUrl
-                ).filter { it.isNotBlank() }.toSet()
-            )
-        ) {
-            return@LaunchedEffect
-        }
-        // Adopted beside its own source already playing
-        // (Dub drain beside Sub): the door stands until
-        // tapped; playing success must not clear it.
-        c.unlockDoorBesidePlayback = c.isPlaying &&
-            c.servingSourceId == door.sourceId
-        c.unlockDoor = door
-        c.playerNote = if (door.sessionDoor) {
-            door.sourceName + " needs its site session " +
-                "— tap " +
-                com.xanyme.app.data.UnlockHostMarker
-                    .sessionDoorLabel(door.sourceName)
+    var panelMounted by remember { mutableStateOf(false) }
+    LaunchedEffect(settingsOpen, isTv) {
+        if (settingsOpen) {
+            panelMounted = true
+        } else if (isTv) {
+            panelMounted = false
         } else {
-            "The video server needs " +
-                "verification — tap " +
-                com.xanyme.app.data.UnlockHostMarker
-                    .doorLabel(door.host)
+            delay(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .durationFor(
+                        com.xanyme.app.ui.theme.XMotion.mode,
+                        com.xanyme.app.ui.theme.MotionPolicy
+                            .PLAYER_EXIT_MS
+                    ).toLong()
+            )
+            panelMounted = false
         }
     }
-
-    // Unlock finished: when it was THIS door's
-    // video-server unlock, retry the same episode on the
-    // same source automatically ONCE (forced switch, so
-    // it runs even beside failover playback; Quality
-    // intent ranks the links, so the same hoster/quality
-    // selection leads). A catalog Unlock site finish, or
-    // another source's, never touches playback. If the
-    // retry fails with the marker again a fresh door is
-    // recorded and shown — the panel is never reopened
-    // by itself, so there is no loop to hammer with.
-    val unlockDone by com.xanyme.app.data.SourceWebUnlock
-        .completed.collectAsState()
-    var handledUnlockNonce by remember {
-        mutableStateOf(unlockDone?.nonce ?: 0L)
-    }
-    LaunchedEffect(unlockDone) {
-        val done = unlockDone ?: return@LaunchedEffect
-        val door = c.unlockDoor
-        val retry = door != null &&
-            com.xanyme.app.data.UnlockHostMarker
-                .shouldRetrySameSource(
-                    doorSourceId = door.sourceId,
-                    doorHost = door.host,
-                    doneSourceId = done.sourceId,
-                    doneVideoServerHost = done.videoServerHost,
-                    doneNonce = done.nonce,
-                    handledNonce = handledUnlockNonce
-                )
-        handledUnlockNonce = done.nonce
-        if (!retry || door == null) return@LaunchedEffect
-        // The retry owns the player now: the parked
-        // pre-Unlock link must never restore over it.
-        c.unlockRetryStarted = true
-        c.unlockRestoreLink = null
-        c.unlockDoor = null
-        c.unlockDoorBesidePlayback = false
-        c.loadError = null
-        c.streamError = null
-        c.showSourceOffer = false
-        c.playerNote = "Retrying…"
-        if (c.args.switchLoader != null) {
-            c.switchSource(
-                door.sourceId.toString(),
-                force = true,
-                fromUnlockRetry = true,
-                unlockPreferredType = door.hosterType
-                    .takeIf { it.isNotBlank() },
-                unlockLanguage = door.hosterLanguage,
-                unlockResolution = door.resolution
+    val panelProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (settingsOpen) 1f else 0f,
+        animationSpec = if (settingsOpen) {
+            com.xanyme.app.ui.theme.XMotion.enter(
+                com.xanyme.app.ui.theme.MotionPolicy.SHEET_MS
             )
         } else {
-            c.retryTick++
-        }
-    }
-
-    // Unlock cancelled (Back/Close, no finish): the
-    // parked link restores paused at the same place
-    // on the fresh player (Media3 was released before
-    // the WebView opened). Declared AFTER the
-    // completion effect above so a finished unlock's
-    // retry is decided first in the same frame; a
-    // retry-started session restores nothing. The
-    // door stays standing, exactly as before.
-    val unlockPending by com.xanyme.app.data
-        .SourceWebUnlock.pending.collectAsState()
-    LaunchedEffect(unlockPending) {
-        if (unlockPending != null) return@LaunchedEffect
-        val link = c.unlockRestoreLink
-            ?: return@LaunchedEffect
-        c.unlockRestoreLink = null
-        if (c.unlockRetryStarted) return@LaunchedEffect
-        c.prepare(link, c.unlockRestorePosMs, false)
-        c.controlsVisible = true
-    }
-}
-
-/**
- * Player UI:
- * error surface + root box parts, reading all
- * state from [c].
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class, UnstableApi::class)
-@Composable
-internal fun PlayerContent(c: PlayerController) {
+            com.xanyme.app.ui.theme.XMotion.exit(
+                com.xanyme.app.ui.theme.MotionPolicy
+                    .PLAYER_EXIT_MS
+            )
+        },
+        label = "playerPanel"
+    )
 
     // Error surface: plain couldn't-play + Retry +
     // a Servers door into the Quality/Server tab
+    // (owner, 1.23.20 — no server names/buttons here).
     // While that tab is open the root (and its panel)
     // composes instead; closing it returns here. The
     // ONE hand-pick road lives with the panel below
     // and serves loading / error / playing alike.
-    if (c.loadError != null && !c.settingsOpen && !c.sourcesOpen) {
+    if (loadError != null && !settingsOpen && !sourcesOpen) {
         PlayerErrorView(
-            stage = c.loadError!!.stage,
-            reason = c.loadError!!.reason,
-            sourceName = c.activeSourceName ?: "",
-            detail = c.loadError!!.detail,
+            stage = loadError!!.stage,
+            reason = loadError!!.reason,
+            sourceName = activeSourceName ?: "",
+            detail = loadError!!.detail,
             onRetry = {
-                c.pendingPickJob?.cancel()
-                c.retryTick++
+                pendingPickJob?.cancel()
+                retryTick++
             },
-            onBack = c.args.onBack,
-            onOpenSources = c.args.onOpenSources,
-            onOpenDiagnostics = c.args.onOpenDiagnostics,
-            unlockDoorLabel = c.unlockDoor?.let { door ->
+            onBack = onBack,
+            onOpenSources = onOpenSources,
+            onOpenDiagnostics = onOpenDiagnostics,
+            unlockDoorLabel = unlockDoor?.let { door ->
                 if (door.sessionDoor) {
                     com.xanyme.app.data.UnlockHostMarker
                         .sessionDoorLabel(door.sourceName)
@@ -9342,21 +13242,21 @@ internal fun PlayerContent(c: PlayerController) {
                         .doorLabel(door.host)
                 }
             },
-            onUnlockDoor = if (c.unlockDoor != null) {
-                { c.openUnlockDoor() }
+            onUnlockDoor = if (unlockDoor != null) {
+                { openUnlockDoor() }
             } else {
                 null
             },
-            onOpenServers = if (c.args.localMode) {
+            onOpenServers = if (localMode) {
                 null
             } else {
                 {
-                    c.settingsSection = "quality"
-                    c.settingsOpen = true
+                    settingsSection = "quality"
+                    settingsOpen = true
                 }
             },
-            onChangeSource = if (c.args.switchLoader != null) {
-                { c.sourcesOpen = true }
+            onChangeSource = if (switchLoader != null) {
+                { sourcesOpen = true }
             } else {
                 null
             }
@@ -9365,61 +13265,61 @@ internal fun PlayerContent(c: PlayerController) {
     }
 
     PlayerRootBoxParts(
-        anchorGate = c.controlsAnchorGate,
+        anchorGate = controlsAnchorGate,
         // Park focus on the anchor whenever nothing else should
         // hold it: the controls are hidden (the 5 s auto-hide has
         // disposed the focused seek bar) and no overlay is up.
-        // : no skip-interval term here any more.
+        // 1.22.8 (row 78): no skip-interval term here any more.
         // The pill used to stay visible/focusable with controls
         // hidden, so the anchor yielded during a manual skip
         // interval; the pill now hides WITH the controls, so
         // the anchor parks (and takes focus off the exiting
         // pill) even inside an intro/outro.
-        anchorParked = !c.controlsVisible && !c.skipAutoWindow && !c.screenLocked && !c.settingsOpen && !c.sourcesOpen && !c.episodesOpen &&
-            !c.nextCardVisible &&
+        anchorParked = !controlsVisible && !skipAutoWindow && !screenLocked && !settingsOpen && !sourcesOpen && !episodesOpen &&
+            !nextCardVisible &&
             // Buffering: the Back/Source door bar owns TV
             // focus (see claimDoor) — the anchor parking
             // here fought it and stranded the doors.
-            !c.buffering &&
+            !buffering &&
             // Loading excluded: the Back/Source/Servers
             // door bar claims TV focus then; the parked
             // full-screen anchor's D-pad search finds
             // nothing and OK only toggled/paused.
-            !c.loading &&
-            c.resumePrompt == null && c.streamError == null,
-        // ("I can't pause the video"): on TV the
+            !loading &&
+            resumePrompt == null && streamError == null,
+        // 1.17.9 (owner: "I can't pause the video"): on TV the
         // anchor's click IS the pause gesture — the TV chrome
         // has never carried a play/pause button (TvChromeBottomBar's
         // own KDoc: "No play/pause button: OK toggles") — but
         // the click only flipped the controls' VISIBILITY and
-        // never touched the player, so the one press the user
+        // never touched the player, so the one press the owner
         // had did nothing to the video. On TV the toggle now
         // pauses/plays AND shows the bar in the same press;
         // the phone keeps the plain visibility toggle (its
         // chrome has real transport buttons). Remote media
         // keys land beside it, wired through PlayerRootBox.
         onToggleControls = {
-            if (c.screenLocked) {
+            if (screenLocked) {
                 // TV locked: OK is one of the two unlock keys
                 // (Back is the other); it never pauses.
-                c.unlockScreen()
-            } else if (c.isTv) {
-                if (c.exoPlayer.isPlaying) c.exoPlayer.pause() else c.exoPlayer.play()
-                c.controlsVisible = true
+                unlockScreen()
+            } else if (isTv) {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                controlsVisible = true
             } else {
-                c.controlsVisible = !c.controlsVisible
+                controlsVisible = !controlsVisible
             }
         },
         onMediaPlayPause = {
-            if (!c.screenLocked) {
-                if (c.exoPlayer.isPlaying) c.exoPlayer.pause() else c.exoPlayer.play()
+            if (!screenLocked) {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
             }
         },
-        onMediaPlay = { if (!c.screenLocked) c.exoPlayer.play() },
-        onMediaPause = { if (!c.screenLocked) c.exoPlayer.pause() },
-        onBackKey = { c.handlePlayerBack() },
+        onMediaPlay = { if (!screenLocked) exoPlayer.play() },
+        onMediaPause = { if (!screenLocked) exoPlayer.pause() },
+        onBackKey = { handlePlayerBack() },
         onDirectionKey = { key ->
-            // TV remote model, controls
+            // TV remote model (1.22.12, row 107), controls
             // HIDDEN only: Left/Right seek immediately
             // (repeat presses keep seeking, brief note,
             // controls stay hidden); Up/Down open controls
@@ -9427,59 +13327,59 @@ internal fun PlayerContent(c: PlayerController) {
             // / locked / loading: NOT consumed here, so
             // Left/Right navigates the panel and never
             // seeks behind it.
-            val hiddenSeekState = c.isTv && !c.controlsVisible &&
-                !c.screenLocked && !c.settingsOpen && !c.sourcesOpen &&
-                !c.episodesOpen && !c.nextCardVisible &&
-                c.resumePrompt == null && !c.loading &&
-                c.streamError == null &&
-                !(c.skipAutoWindow && c.skipPillFocused)
+            val hiddenSeekState = isTv && !controlsVisible &&
+                !screenLocked && !settingsOpen && !sourcesOpen &&
+                !episodesOpen && !nextCardVisible &&
+                resumePrompt == null && !loading &&
+                streamError == null &&
+                !(skipAutoWindow && skipPillFocused)
             if (!hiddenSeekState) {
                 false
             } else when (key) {
                 Key.DirectionLeft, Key.DirectionRight -> {
                     // TV seek seconds (Patch F5) — its own
                     // row; centre buttons keep skip amount.
-                    val delta = c.tvSeekSec * 1000L *
+                    val delta = tvSeekSec * 1000L *
                         if (key == Key.DirectionRight) 1 else -1
-                    val target = (c.exoPlayer.currentPosition + delta)
+                    val target = (exoPlayer.currentPosition + delta)
                         .coerceIn(
                             0L,
-                            if (c.durationMs > 0) c.durationMs
+                            if (durationMs > 0) durationMs
                             else Long.MAX_VALUE
                         )
-                    c.exoPlayer.seekTo(target)
-                    c.positionMs = target
-                    c.seekNote = (if (delta > 0) "+" else "-") +
-                        "${c.tvSeekSec}s  ${c.fmt(target)}"
-                    c.seekNoteTick++
+                    exoPlayer.seekTo(target)
+                    positionMs = target
+                    seekNote = (if (delta > 0) "+" else "-") +
+                        "${tvSeekSec}s  ${fmt(target)}"
+                    seekNoteTick++
                     true
                 }
                 Key.DirectionUp, Key.DirectionDown -> {
-                    c.controlsVisible = true
-                    c.controlsTick++
-                    c.scope.launch { c.seekGate.claim() }
+                    controlsVisible = true
+                    controlsTick++
+                    scope.launch { seekGate.claim() }
                     true
                 }
                 else -> false
             }
         },
         onAnyKeyDown = {
-            // Locked: every key but OK/Back does
+            // Locked (1.22.9): every key but OK/Back does
             // nothing — no chrome wake, no countdown stop,
             // no auto-hide clock to restart.
-            if (c.screenLocked) return@PlayerRootBoxParts
+            if (screenLocked) return@PlayerRootBoxParts
             // Up Next card owns D-pad selection; keys do not
             // stop its countdown or wake the chrome under it.
-            if (c.nextCardVisible) return@PlayerRootBoxParts
-            val anyPanelOpen = c.settingsOpen || c.sourcesOpen || c.episodesOpen
+            if (nextCardVisible) return@PlayerRootBoxParts
+            val anyPanelOpen = settingsOpen || sourcesOpen || episodesOpen
             if (anyPanelOpen) {
-                c.reportPanelActivity()
+                reportPanelActivity()
             }
-            if (c.isTv) {
+            if (isTv) {
                 if (!anyPanelOpen) {
-                    c.controlsTick++
+                    controlsTick++
                 }
-                // CRITICAL focus fix: an arrow press
+                // 1.22.2 CRITICAL focus fix: an arrow press
                 // while the chrome is hidden wakes it. Focus
                 // was parked on the full-screen root anchor,
                 // whose bounds contain every control — D-pad
@@ -9487,12 +13387,12 @@ internal fun PlayerContent(c: PlayerController) {
                 // any direction, so arrows did nothing and
                 // only OK (pause) worked. Waking + the seek
                 // claim below puts focus on a real control.
-                if (!c.controlsVisible && !anyPanelOpen) {
-                    c.controlsVisible = true
+                if (!controlsVisible && !anyPanelOpen) {
+                    controlsVisible = true
                 }
             }
         },
-        // crash fix: content in part lambdas
+        // 1.23.17 crash fix: content in part lambdas
         // built here, each capturing only its slice.
         // One lambda capturing 254 vars made dex invoke
         // outs=257 (>255 byte limit) -> VerifyError on
@@ -9511,22 +13411,22 @@ internal fun PlayerContent(c: PlayerController) {
         // veil-measurement bitmap) upscaled by the GPU
         // under a dark veil — no per-frame sampling, no
         // extra decode load on the 2GB TV or the
-        // Android 9 phone. Poster is the shipped
+        // Android 9 phone. Poster is the shipped 1.5.0
         // artwork backdrop exactly: 1280x720 art under
         // the heavy scrim veil. The video surface draws
         // over this layer; where the video doesn't
         // reach, the chosen background does.
-        if (!c.args.coverUrl.isNullOrBlank() &&
-            c.playerBgValue !=
+        if (!coverUrl.isNullOrBlank() &&
+            playerBgValue !=
             com.xanyme.app.ui.theme.AppearanceStore
                 .PLAYER_BG_BLACK
         ) {
-            val ambient = c.playerBgValue ==
+            val ambient = playerBgValue ==
                 com.xanyme.app.ui.theme.AppearanceStore
                     .PLAYER_BG_AMBIENT
             coil.compose.AsyncImage(
                 model = coil.request.ImageRequest.Builder(LocalContext.current)
-                    .data(c.args.coverUrl)
+                    .data(coverUrl)
                     .size(
                         if (ambient) 48 else 1280,
                         if (ambient) 27 else 720
@@ -9534,9 +13434,9 @@ internal fun PlayerContent(c: PlayerController) {
                     .precision(coil.size.Precision.EXACT)
                     .memoryCacheKey(
                         if (ambient) {
-                            "${c.args.coverUrl}@ambient48x27"
+                            "$coverUrl@ambient48x27"
                         } else {
-                            "${c.args.coverUrl}@1280x720"
+                            "$coverUrl@1280x720"
                         }
                     )
                     .crossfade(false)
@@ -9560,8 +13460,8 @@ internal fun PlayerContent(c: PlayerController) {
                     )
             )
         }
-        if (c.loading) {
-            // Clean loading: spinner
+        if (loading) {
+            // Clean loading (1.23.27, owner): spinner
             // ONLY plus the Back bar — no Finding
             // servers, no title, no Source/Servers
             // text anywhere on this screen.
@@ -9569,7 +13469,7 @@ internal fun PlayerContent(c: PlayerController) {
                 modifier = Modifier.align(Alignment.Center),
                 contentAlignment = Alignment.Center
             ) {
-                if (c.isTv) {
+                if (isTv) {
                     com.xanyme.app.ui.theme
                         .MotionProgressIndicator(
                             color = AccentStore
@@ -9584,19 +13484,19 @@ internal fun PlayerContent(c: PlayerController) {
                         )
                 }
             }
-        } else if (c.streamError != null) {
-            // Plain words inside TV safe margins: the
+        } else if (streamError != null) {
+            // Plain words inside TV safe margins (1.1.9): the
             // headline says what happened in one sentence; the full
             // error text is saved in Diagnostics (Settings), which
             // the button below opens. The column is a centred 78%
             // of the screen on TV so no line ever reaches the
-            // panel's overscan crop (the photo's run-off
+            // panel's overscan crop (the 1.1.8 photo's run-off
             // right edge).
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .then(if (c.isTv) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
-                    .padding(horizontal = c.sidePad, vertical = 32.dp),
+                    .then(if (isTv) Modifier.fillMaxWidth(0.78f) else Modifier.fillMaxWidth())
+                    .padding(horizontal = sidePad, vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
@@ -9605,7 +13505,7 @@ internal fun PlayerContent(c: PlayerController) {
                     fontSize = 18.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
                 )
-                // Plain words only: no
+                // Plain words only (owner, 1.23.20): no
                 // server/source names on the error
                 // screen; detail lives in Diagnostics,
                 // servers in the Server tab.
@@ -9616,20 +13516,20 @@ internal fun PlayerContent(c: PlayerController) {
                     fontSize = 14.sp,
                     modifier = Modifier.padding(top = 12.dp)
                 )
-                c.unlockDoor?.let { door ->
+                unlockDoor?.let { door ->
                     // Same door, own row, first focus —
-                    // as on the load-error playerView.
+                    // as on the load-error view.
                     Row(modifier = Modifier.padding(top = 24.dp)) {
                         Button(
-                            onClick = { c.openUnlockDoor() },
+                            onClick = { openUnlockDoor() },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = AccentStore.currentOnDark.color,
                                 contentColor = AccentStore.onColorOnDark
                             ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
-                                .tvClaimFocusUntilDelivered(c.isTv)
-                                .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
+                                .tvClaimFocusUntilDelivered(isTv)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                         ) {
                             Text(
                                 if (door.sessionDoor) {
@@ -9651,117 +13551,117 @@ internal fun PlayerContent(c: PlayerController) {
                 }
                 androidx.compose.foundation.layout.FlowRow(
                     modifier = Modifier.padding(
-                        top = if (c.unlockDoor != null) 12.dp else 24.dp
+                        top = if (unlockDoor != null) 12.dp else 24.dp
                     ),
                     horizontalArrangement =
                         androidx.compose.foundation.layout
                             .Arrangement.Center
                 ) {
                     TextButton(
-                        onClick = c.args.onBack,
-                        modifier = Modifier.tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        onClick = onBack,
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Back", color = Color.White) }
                     Spacer(modifier = Modifier.padding(8.dp))
                     Button(
                         onClick = {
-                            val link = c.videos.getOrNull(c.currentIndex)
+                            val link = videos.getOrNull(currentIndex)
                             if (link != null) {
-                                c.hlsRetriedIndex = -1
-                                c.untypedRetriedIndex = -1
-                                c.streamSniffRetriedIndex = -1
-                                c.headerRetriedIndex = -1
-                                c.streamError = null
-                                c.prepare(link, c.positionMs, true)
+                                hlsRetriedIndex = -1
+                                untypedRetriedIndex = -1
+                                streamSniffRetriedIndex = -1
+                                headerRetriedIndex = -1
+                                streamError = null
+                                prepare(link, positionMs, true)
                             } else {
-                                c.retryTick++
+                                retryTick++
                             }
                         },
                         // When no source switch is on offer, Retry
-                        // is where a remote user lands (sweep:
-                        // this playerView previously composed with NO
+                        // is where a remote user lands (1.2.0 sweep:
+                        // this view previously composed with NO
                         // initial focus at all).
                         modifier = Modifier
                             .then(
-                                if (!c.showSourceOffer &&
-                                    c.unlockDoor == null
+                                if (!showSourceOffer &&
+                                    unlockDoor == null
                                 ) {
-                                    // (Defect 5): claim until
+                                    // 1.17.1 (Defect 5): claim until
                                     // delivered, as in PlayerErrorView.
                                     // The Unlock door claims
                                     // first when present.
-                                    Modifier.tvClaimFocusUntilDelivered(c.isTv)
+                                    Modifier.tvClaimFocusUntilDelivered(isTv)
                                 } else {
                                     Modifier
                                 }
                             )
-                            .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Retry") }
-                    if (c.showSourceOffer) {
+                    if (showSourceOffer) {
                         Spacer(modifier = Modifier.padding(8.dp))
                         Button(
-                            onClick = { c.tryNextSource() },
+                            onClick = { tryNextSource() },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = AccentStore.currentOnDark.color,
                                 contentColor = AccentStore.onColorOnDark
                             ),
                             modifier = Modifier
                                 .then(
-                                    if (c.unlockDoor == null) {
-                                        Modifier.tvClaimFocusUntilDelivered(c.isTv)
+                                    if (unlockDoor == null) {
+                                        Modifier.tvClaimFocusUntilDelivered(isTv)
                                     } else {
                                         Modifier
                                     }
                                 )
-                                .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
+                                .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                         ) { Text("Try another source", fontWeight = androidx.compose.ui.text.font.FontWeight.Bold) }
                     }
-                    if (!c.args.localMode) {
+                    if (!localMode) {
                         Spacer(modifier = Modifier.padding(8.dp))
                         OutlinedButton(
                             onClick = {
-                                c.settingsSection = "quality"
-                                c.settingsOpen = true
+                                settingsSection = "quality"
+                                settingsOpen = true
                             },
-                            modifier = Modifier.tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                         ) { Text("Servers", color = Color.White) }
                     }
-                    if (c.args.switchLoader != null) {
+                    if (switchLoader != null) {
                         Spacer(modifier = Modifier.padding(8.dp))
                         OutlinedButton(
-                            onClick = { c.sourcesOpen = true },
-                            modifier = Modifier.tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            onClick = { sourcesOpen = true },
+                            modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                         ) { Text("Change source", color = Color.White) }
                     }
                     Spacer(modifier = Modifier.padding(8.dp))
                     OutlinedButton(
-                        onClick = c.args.onOpenDiagnostics,
-                        modifier = Modifier.tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                        onClick = onOpenDiagnostics,
+                        modifier = Modifier.tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) { Text("Report a problem", color = Color.White) }
                     Spacer(modifier = Modifier.padding(8.dp))
                     CopyReportButton(
-                        isTv = c.isTv,
-                        sourceName = c.activeSourceName ?: "",
+                        isTv = isTv,
+                        sourceName = activeSourceName ?: "",
                         stage = "Playback",
-                        summary = c.streamError ?: "",
-                        detail = c.streamError ?: ""
+                        summary = streamError ?: "",
+                        detail = streamError ?: ""
                     )
                 }
             }
         } else {
             // ONE bottom-offset budget, Patch D heights:
-            // the animated TOTAL fraction of playerView height,
+            // the animated TOTAL fraction of view height,
             // controls up or down — Normal 5.5% phone /
             // 7% TV, lifting only a little with controls
             // (capped 11.5% phone / 10% TV). Patch C's
             // 112dp chrome-clearance floor is retired:
             // it put cues a quarter up a landscape phone,
-            // the the "very high" photo. The cap is
+            // the owner's "very high" photo. The cap is
             // the rule now; no dp floor stacks under it.
             val subBottomFraction by androidx.compose.animation.core
                 .animateFloatAsState(
                     targetValue = PlayerPrefs
                         .subtitleBottomBudgetFraction(
-                            c.subPos, c.chromeWanted, c.isTv
+                            subPos, chromeWanted, isTv
                         ),
                     animationSpec = com.xanyme.app.ui.theme.XMotion
                         .move(220),
@@ -9770,7 +13670,7 @@ internal fun PlayerContent(c: PlayerController) {
             AndroidView(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
-                        player = c.exoPlayer
+                        player = exoPlayer
                         useController = false
                         // Never a touch/focus target: PlayerView
                         // installs its own click handling for
@@ -9782,36 +13682,37 @@ internal fun PlayerContent(c: PlayerController) {
                         isClickable = false
                         isFocusable = false
                         isFocusableInTouchMode = false
-                        resizeMode = PlayerPrefs.resizeMode(c.resizePref)
+                        resizeMode = PlayerPrefs.resizeMode(resizePref)
                         // The shutter (what the surface shows
                         // before the first frame and between
                         // items) is the theme's black explicitly,
                         // never a library-default grey flash
+                        // (1.5.0 background fix).
                         setShutterBackgroundColor(android.graphics.Color.BLACK)
                     }
                 },
-                update = { playerView ->
+                update = { view ->
                     // The C-B7 decoder retry swaps the player
-                    // instance; the playerView must follow the swap or it
+                    // instance; the view must follow the swap or it
                     // keeps showing the released first instance.
-                    if (playerView.player !== c.exoPlayer) playerView.player = c.exoPlayer
+                    if (view.player !== exoPlayer) view.player = exoPlayer
                     // The viewer's resize + caption choices apply
                     // live, at the persisted text size and the
-                    // one bottom-offset budget.
-                    playerView.resizeMode = PlayerPrefs.resizeMode(c.resizePref)
-                    c.subtitleViewRef = playerView.subtitleView
-                    if (c.exoPlayer.currentCues.cues.isNotEmpty()) {
-                        playerView.subtitleView?.setCues(
+                    // one bottom-offset budget (row 127).
+                    view.resizeMode = PlayerPrefs.resizeMode(resizePref)
+                    subtitleViewRef = view.subtitleView
+                    if (exoPlayer.currentCues.cues.isNotEmpty()) {
+                        view.subtitleView?.setCues(
                             cappedSubtitleCues(
-                                c.exoPlayer.currentCues.cues,
-                                playerView.subtitleView?.width ?: 0,
-                                playerView.subtitleView?.height ?: 0,
-                                playerView.subtitleView?.paddingBottom ?: 0,
-                                PlayerPrefs.subtitleTextSizeFraction(c.subSize)
+                                exoPlayer.currentCues.cues,
+                                view.subtitleView?.width ?: 0,
+                                view.subtitleView?.height ?: 0,
+                                view.subtitleView?.paddingBottom ?: 0,
+                                PlayerPrefs.subtitleTextSizeFraction(subSize)
                             )
                         )
                     }
-                    playerView.subtitleView?.apply {
+                    view.subtitleView?.apply {
                         // Patch D uniform look: embedded
                         // styles AND embedded font sizes stay
                         // off, so no ASS cue can pin itself
@@ -9842,11 +13743,11 @@ internal fun PlayerContent(c: PlayerController) {
                                 ),
                                 android.graphics.Color.argb(
                                     subStore.subtitlePresetBgAlpha(
-                                        c.subPresetValue
+                                        subPresetValue
                                     ), 0, 0, 0
                                 ),
                                 android.graphics.Color.TRANSPARENT,
-                                when (c.subPresetValue) {
+                                when (subPresetValue) {
                                     com.xanyme.app.ui.theme
                                         .AppearanceStore
                                         .SUBTITLE_PRESET_BOXED ->
@@ -9890,13 +13791,13 @@ internal fun PlayerContent(c: PlayerController) {
                                 (height * bottomFrac).toInt()
                             )
                         }
-                        setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(c.subSize))
+                        setFractionalTextSize(PlayerPrefs.subtitleTextSizeFraction(subSize))
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-            if (c.buffering) {
-                if (c.isTv) {
+            if (buffering) {
+                if (isTv) {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.currentOnDark.color,
                         strokeWidth = du(3f),
@@ -9915,25 +13816,25 @@ internal fun PlayerContent(c: PlayerController) {
         // subtitle area, opaque backing, never
         // overlapping chrome rows.
         val secondaryCueText = if (
-            c.secondarySubLabel != "Off" && c.subPref != "off"
+            secondarySubLabel != "Off" && subPref != "off"
         ) {
             // Same sign rule as the primary road
-            // : positive = later, so look
+            // (1.23.27): positive = later, so look
             // up behind the voice; negative = earlier,
             // look ahead. positionMs + delay was the
             // opposite direction.
             secondaryCueAtOffset(
-                c.secondaryCues, c.positionMs, c.subDelayMs
+                secondaryCues, positionMs, subDelayMs
             )
         } else {
             null
         }
-        if (secondaryCueText != null && !c.inPip) {
+        if (secondaryCueText != null && !inPip) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
-                        bottom = if (c.isTv) 120.dp else 116.dp,
+                        bottom = if (isTv) 120.dp else 116.dp,
                         start = 32.dp, end = 32.dp
                     )
                     .background(
@@ -9948,7 +13849,7 @@ internal fun PlayerContent(c: PlayerController) {
                 Text(
                     secondaryCueText,
                     color = Color.White.copy(alpha = 0.92f),
-                    fontSize = if (c.isTv) 18.sp else 15.sp,
+                    fontSize = if (isTv) 18.sp else 15.sp,
                     textAlign = androidx.compose.ui.text
                         .style.TextAlign.Center,
                     maxLines = 2,
@@ -9975,10 +13876,10 @@ internal fun PlayerContent(c: PlayerController) {
         // Back/Source/Servers door bar owns the touch,
         // and a full-screen gesture layer here would
         // eat its taps.
-        if (!c.isTv && !c.loading && c.streamError == null &&
-            !c.screenLocked &&
-            !c.settingsOpen && !c.sourcesOpen && !c.episodesOpen &&
-            !c.nextCardVisible && c.resumePrompt == null
+        if (!isTv && !loading && streamError == null &&
+            !screenLocked &&
+            !settingsOpen && !sourcesOpen && !episodesOpen &&
+            !nextCardVisible && resumePrompt == null
         ) {
             // Patch C gestures: immediate single tap,
             // double-tap thirds (centre play/pause),
@@ -9986,16 +13887,16 @@ internal fun PlayerContent(c: PlayerController) {
             // seek-swipe. Double-tap never forces the
             // chrome up — the overlay restores the
             // pre-tap chrome state, ripple only.
-            val brightnessStartPercent = remember(c.brightness) {
-                if (c.brightness >= 0) {
-                    c.brightness
+            val brightnessStartPercent = remember(brightness) {
+                if (brightness >= 0) {
+                    brightness
                 } else {
                     // System brightness is the swipe's
                     // starting point when no window
                     // override is set yet.
                     val sys = runCatching {
                         android.provider.Settings.System.getInt(
-                            c.context.contentResolver,
+                            context.contentResolver,
                             android.provider.Settings.System
                                 .SCREEN_BRIGHTNESS
                         )
@@ -10004,10 +13905,10 @@ internal fun PlayerContent(c: PlayerController) {
                 }
             }
             PlayerGestureOverlay(
-                controlsVisible = c.controlsVisible,
+                controlsVisible = controlsVisible,
                 onSetControls = { visible ->
-                    if (visible != c.controlsVisible) {
-                        // Show-tap disarm: a tap
+                    if (visible != controlsVisible) {
+                        // Show-tap disarm (1.23.22): a tap
                         // that shows hidden chrome must not
                         // arm double-tap seek for the next
                         // tap. A genuine double-tap's
@@ -10018,65 +13919,65 @@ internal fun PlayerContent(c: PlayerController) {
                         // so +10/+20s accumulation works.
                         val nowMs = System.currentTimeMillis()
                         val isDoubleTapRestore = visible &&
-                            c.preTapControlsVisible &&
-                            nowMs - c.lastTapToggleMs <=
+                            preTapControlsVisible &&
+                            nowMs - lastTapToggleMs <=
                             PLAYER_DOUBLE_TAP_WINDOW_MS + 50L
                         if (visible && !isDoubleTapRestore) {
-                            c.doubleTapRearmAtMs = nowMs
+                            doubleTapRearmAtMs = nowMs
                         }
-                        c.preTapControlsVisible =
-                            c.controlsVisible
-                        c.lastTapToggleMs = nowMs
+                        preTapControlsVisible =
+                            controlsVisible
+                        lastTapToggleMs = nowMs
                     }
-                    c.controlsVisible = visible
-                    if (visible) c.controlsTick++
+                    controlsVisible = visible
+                    if (visible) controlsTick++
                 },
-                doubleTapEnabled = !c.loading &&
-                    c.doubleTapRearmAtMs == 0L,
+                doubleTapEnabled = !loading &&
+                    doubleTapRearmAtMs == 0L,
                 // Double-tap seconds (Patch F4): 0 = side
                 // double-tap off, centre play/pause stays.
-                skipAmountSec = c.doubleTapSec,
-                isPlaying = c.isPlaying,
+                skipAmountSec = doubleTapSec,
+                isPlaying = isPlaying,
                 onDoubleTapSeek = { forward ->
-                    val delta = c.doubleTapSec * 1000L *
+                    val delta = doubleTapSec * 1000L *
                         if (forward) 1 else -1
-                    val target = (c.positionMs + delta)
+                    val target = (positionMs + delta)
                         .coerceIn(
                             0L,
-                            if (c.durationMs > 0) c.durationMs
+                            if (durationMs > 0) durationMs
                             else Long.MAX_VALUE
                         )
-                    c.exoPlayer.seekTo(target)
-                    c.positionMs = target
+                    exoPlayer.seekTo(target)
+                    positionMs = target
                 },
                 onDoubleTapCentre = {
-                    if (c.exoPlayer.isPlaying) {
-                        c.exoPlayer.pause()
+                    if (exoPlayer.isPlaying) {
+                        exoPlayer.pause()
                     } else {
-                        c.exoPlayer.play()
+                        exoPlayer.play()
                     }
                 },
                 onHoldBoost = { boosting ->
-                    c.exoPlayer.setPlaybackSpeed(
-                        if (boosting) 2f else c.speed
+                    exoPlayer.setPlaybackSpeed(
+                        if (boosting) 2f else speed
                     )
                 },
-                swipeBrightnessEnabled = c.swipeBrightness,
-                swipeVolumeEnabled = c.swipeVolume,
-                seekSwipeEnabled = c.seekSwipe,
+                swipeBrightnessEnabled = swipeBrightness,
+                swipeVolumeEnabled = swipeVolume,
+                seekSwipeEnabled = seekSwipe,
                 brightnessStartPercent =
                     brightnessStartPercent,
                 // Swipe starts from the one volume as
                 // percent/100 (up to 2f into boost).
                 volumeStartFraction = unifiedVolumeFraction(
-                    c.volumeLevel, c.boostMb
+                    volumeLevel, boostMb
                 ),
-                positionMs = c.positionMs,
-                durationMs = c.durationMs,
+                positionMs = positionMs,
+                durationMs = durationMs,
                 onBrightnessSwipe = { percent, commit ->
-                    c.brightness = percent
+                    brightness = percent
                     if (commit) {
-                        c.prefs.edit()
+                        prefs.edit()
                             .putInt(
                                 PlayerPrefs.KEY_BRIGHTNESS,
                                 percent
@@ -10090,19 +13991,19 @@ internal fun PlayerContent(c: PlayerController) {
                     // 100% enters boost and swiping back
                     // down through 100% leaves it — one
                     // ladder, no snap guard.
-                    c.applyUnifiedVolume(fraction, commit)
+                    applyUnifiedVolume(fraction, commit)
                 },
                 onSeekSwipeCommit = { target ->
-                    c.exoPlayer.seekTo(target)
-                    c.positionMs = target
+                    exoPlayer.seekTo(target)
+                    positionMs = target
                 }
             )
         }
 
-        // Source-switch spinner: the existing loading
+        // Source-switch spinner (1.17.0): the existing loading
         // affordance over the STILL-PLAYING picture — the switch
         // never tears the current stream down while it resolves.
-        if (c.sourceSwitching && !c.loading) {
+        if (sourceSwitching && !loading) {
             // Clean switching (Patch A): spinner only over
             // the still-playing picture, no target name;
             // after ~9s one plain "Still loading…" pill.
@@ -10120,7 +14021,7 @@ internal fun PlayerContent(c: PlayerController) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.align(Alignment.Center)
             ) {
-                if (c.isTv) {
+                if (isTv) {
                     com.xanyme.app.ui.theme.MotionProgressIndicator(
                         color = AccentStore.currentOnDark.color,
                         strokeWidth = du(3f),
@@ -10139,8 +14040,8 @@ internal fun PlayerContent(c: PlayerController) {
         // Resume choice — shown before playback starts when this
         // episode has a saved position. Two big focusable choices;
         // Resume takes first focus on TV.
-        c.resumePrompt?.let { saved ->
-            BackHandler { c.args.onBack() }
+        resumePrompt?.let { saved ->
+            BackHandler { onBack() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -10152,47 +14053,47 @@ internal fun PlayerContent(c: PlayerController) {
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Text(
-                        if (c.args.title.isNotBlank()) "${c.args.title} — ${c.args.episodeLabel}" else c.args.episodeLabel,
+                        if (title.isNotBlank()) "$title — $episodeLabel" else episodeLabel,
                         color = Color.White,
                         fontSize = 20.sp,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium
                     )
                     Text(
-                        "You left this episode at ${c.fmt(saved.positionMs)}.",
+                        "You left this episode at ${fmt(saved.positionMs)}.",
                         color = Color(0xFFCCCCCC),
                         fontSize = 16.sp,
                         modifier = Modifier.padding(top = 8.dp, bottom = 24.dp)
                     )
                     Button(
                         onClick = {
-                            c.startAtMs = saved.positionMs
-                            c.resumePrompt = null
+                            startAtMs = saved.positionMs
+                            resumePrompt = null
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = AccentStore.currentOnDark.color, contentColor = AccentStore.onColorOnDark),
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(56.dp)
-                            // (Item 8): retrying claim —
+                            // 1.17.1 (Item 8): retrying claim —
                             // this prompt is the first thing the
                             // player shows; a lost single-shot
                             // race left the remote nowhere.
-                            .then(if (c.isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
-                            .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = AccentStore.onColorOnDark)
+                            .then(if (isTv) Modifier.tvClaimFocusUntilDelivered(true) else Modifier)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f, ringColor = AccentStore.onColorOnDark)
                     ) {
-                        Text("Resume from ${c.fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+                        Text("Resume from ${fmt(saved.positionMs)}", fontSize = 18.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
                         onClick = {
-                            c.startAtMs = 0L
-                            c.resumePrompt = null
+                            startAtMs = 0L
+                            resumePrompt = null
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        modifier = Modifier.height(56.dp).tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f)
+                        modifier = Modifier.height(56.dp).tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), focusedScale = 1.05f)
                     ) {
                         Text("Start over", fontSize = 18.sp, color = Color.White)
                     }
-                    TextButton(shape = RoundedCornerShape(12.dp), onClick = c.args.onBack) {
+                    TextButton(shape = RoundedCornerShape(12.dp), onClick = onBack) {
                         Text("Back", color = AccentStore.currentOnDark.color, fontSize = 16.sp)
                     }
                 }
@@ -10201,34 +14102,34 @@ internal fun PlayerContent(c: PlayerController) {
 
         // External player: came back with no reported place
         // after a real watch. Ask — never guess watched.
-        if (c.externalReturnAskOpen) {
+        if (externalReturnAskOpen) {
             ExternalPlayerDialog(
-                isTv = c.isTv,
-                title = if (c.args.title.isNotBlank()) {
-                    "${c.args.title} — ${c.args.episodeLabel}"
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
                 } else {
-                    c.args.episodeLabel
+                    episodeLabel
                 },
                 message = "The other player didn't tell " +
                     "Xanyme where you stopped. Did you finish " +
                     "this episode?",
                 primaryLabel = "Yes — mark watched",
                 onPrimary = {
-                    c.externalReturnAskOpen = false
-                    c.scope.launch { c.markWatchedFromExternal() }
-                    c.playerNote = "Marked watched."
-                    c.controlsVisible = true
+                    externalReturnAskOpen = false
+                    scope.launch { markWatchedFromExternal() }
+                    playerNote = "Marked watched."
+                    controlsVisible = true
                 },
                 secondaryLabel = "Not yet",
                 onSecondary = {
-                    c.externalReturnAskOpen = false
-                    c.playerNote = "Your saved place was kept. " +
+                    externalReturnAskOpen = false
+                    playerNote = "Your saved place was kept. " +
                         "Press play to continue here."
-                    c.controlsVisible = true
+                    controlsVisible = true
                 },
                 onBack = {
-                    c.externalReturnAskOpen = false
-                    c.controlsVisible = true
+                    externalReturnAskOpen = false
+                    controlsVisible = true
                 }
             )
         }
@@ -10236,74 +14137,74 @@ internal fun PlayerContent(c: PlayerController) {
         // External player: the handoff cannot happen (HLS
         // download, no player app, unshareable file). Plain
         // message, then play here — never a dead screen.
-        c.externalMessage?.let { message ->
+        externalMessage?.let { message ->
             ExternalPlayerDialog(
-                isTv = c.isTv,
-                title = if (c.args.title.isNotBlank()) {
-                    "${c.args.title} — ${c.args.episodeLabel}"
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
                 } else {
-                    c.args.episodeLabel
+                    episodeLabel
                 },
                 message = message,
-                primaryLabel = if (c.externalMessagePlaysInternal) {
+                primaryLabel = if (externalMessagePlaysInternal) {
                     "Play in Xanyme"
                 } else {
                     "OK"
                 },
                 onPrimary = {
-                    c.externalMessage = null
-                    c.controlsVisible = true
-                    if (c.externalMessagePlaysInternal) {
-                        c.exoPlayer.play()
+                    externalMessage = null
+                    controlsVisible = true
+                    if (externalMessagePlaysInternal) {
+                        exoPlayer.play()
                     }
                 },
                 secondaryLabel = null,
                 onSecondary = null,
                 onBack = {
-                    c.externalMessage = null
-                    c.controlsVisible = true
-                    if (c.externalMessagePlaysInternal) {
-                        c.exoPlayer.play()
+                    externalMessage = null
+                    controlsVisible = true
+                    if (externalMessagePlaysInternal) {
+                        exoPlayer.play()
                     }
                 }
             )
         }
 
-        // TV player picker: Xanyme's own D-pad
+        // TV player picker (row 192): Xanyme's own D-pad
         // list instead of the system chooser. A pick opens
         // exactly that player; Back / "Watch in Xanyme"
         // cancels with no error and no auto-play.
-        c.externalPickerChoices?.let { choices ->
+        externalPickerChoices?.let { choices ->
             ExternalPlayerPickerDialog(
                 choices = choices,
-                isTv = c.isTv,
-                isHls = c.externalPickerIsHls,
+                isTv = isTv,
+                isHls = externalPickerIsHls,
                 onPick = { choice ->
-                    c.externalPickerChoices = null
-                    val pendingLink = c.externalPendingLink
-                    c.externalPendingLink = null
+                    externalPickerChoices = null
+                    val pendingLink = externalPendingLink
+                    externalPendingLink = null
                     if (pendingLink != null) {
-                        c.playerNote =
+                        playerNote =
                             "Preparing for the other player…"
                         // Prepare for THIS player; remembering
                         // follows the mode rules decided at
                         // picker open (Ask/bounce picks never
                         // overwrite the remembered player).
-                        c.prepareAndLaunchExternal(
+                        prepareAndLaunchExternal(
                             choice = choice,
                             rememberPick =
-                                c.externalPendingRememberPick,
+                                externalPendingRememberPick,
                             link = pendingLink,
-                            displayTitle = c.externalPendingTitle,
-                            subLang = c.externalPendingSubLang,
-                            resumeMs = c.externalPendingResumeMs,
+                            displayTitle = externalPendingTitle,
+                            subLang = externalPendingSubLang,
+                            resumeMs = externalPendingResumeMs,
                             playsInternal =
-                                c.externalPendingPlaysInternal,
-                            sourceKey = c.externalPendingSourceKey
+                                externalPendingPlaysInternal,
+                            sourceKey = externalPendingSourceKey
                         )
                     }
                 },
-                onCancel = { c.cancelExternalPicker() }
+                onCancel = { cancelExternalPicker() }
             )
         }
 
@@ -10311,15 +14212,15 @@ internal fun PlayerContent(c: PlayerController) {
         // 5 s with no place — it did not play. Plain
         // fallback: play here in Xanyme, or choose another
         // player for this source (remembered player kept).
-        if (c.externalBounceOpen) {
+        if (externalBounceOpen) {
             ExternalPlayerDialog(
-                isTv = c.isTv,
-                title = if (c.args.title.isNotBlank()) {
-                    "${c.args.title} — ${c.args.episodeLabel}"
+                isTv = isTv,
+                title = if (title.isNotBlank()) {
+                    "$title — $episodeLabel"
                 } else {
-                    c.args.episodeLabel
+                    episodeLabel
                 },
-                message = (c.externalLaunchedLabel
+                message = (externalLaunchedLabel
                     ?.let { "$it came back without playing. " }
                     ?: "The other player came back without " +
                     "playing. ") +
@@ -10328,53 +14229,53 @@ internal fun PlayerContent(c: PlayerController) {
                     "source. Your remembered player is kept.",
                 primaryLabel = "Play in Xanyme",
                 onPrimary = {
-                    c.externalBounceOpen = false
-                    c.controlsVisible = true
-                    c.exoPlayer.play()
+                    externalBounceOpen = false
+                    controlsVisible = true
+                    exoPlayer.play()
                 },
                 secondaryLabel = "Choose another player",
                 onSecondary = {
-                    c.externalBounceOpen = false
-                    c.launchExternalPlayer(
+                    externalBounceOpen = false
+                    launchExternalPlayer(
                         fromStart = false,
                         forcePicker = true,
                         resumeOverrideMs =
-                            c.externalBounceResumeMs
+                            externalBounceResumeMs
                     )
                 },
                 onBack = {
-                    c.externalBounceOpen = false
-                    c.controlsVisible = true
+                    externalBounceOpen = false
+                    controlsVisible = true
                 }
             )
         }
 
         // Prev/Next live IN the phone bottom bar now
-        // : no floating corner row to overlap
+        // (1.22.11): no floating corner row to overlap
         // Skip or the note.
 
         },
         {
         // Controls overlay — gradient scrims only, never solid
-        // bars. Material 3 frame: topControls /
+        // bars. Material 3 frame (1.5.0): topControls /
         // centerControls / bottomControls slots on scrim-role
         // gradients, riding the chrome motion above. On TV the
         // show/hide itself rides the transitions pack's
-        // TvPlayerChrome: the scrim fades, the top bar
+        // TvPlayerChrome (1.16.0): the scrim fades, the top bar
         // drops, the bottom bar rises, and a key press
         // mid-animation reverses from the current values. The
         // chrome's contents, auto-hide timers, focus behaviour
         // and Back chain are unchanged — only the visibility
-        // animation moved; the phone keeps its motion.
-        if (c.isTv) {
+        // animation moved; the phone keeps its 1.5.0 motion.
+        if (isTv) {
             TvPlayerChrome(
-                visible = c.chromeWanted,
+                visible = chromeWanted,
                 scrim = {
                     // The paused centre mark rides the scrim
                     // slot: it is the TV chrome's play glyph, and
                     // its swap as play state flips goes through
                     // TvSwap (scale-and-fade) instead of snapping.
-                    TvSwap(state = !c.isPlaying && !c.buffering) { paused ->
+                    TvSwap(state = !isPlaying && !buffering) { paused ->
                         if (paused) {
                             Box(
                                 modifier = Modifier.fillMaxSize(),
@@ -10400,24 +14301,24 @@ internal fun PlayerContent(c: PlayerController) {
                 },
                 top = {
                     TvChromeTopBar(
-                        title = c.args.title,
-                        episodeLabel = c.args.episodeLabel,
-                        isFillerEpisode = c.isFillerEpisode,
-                        sleepLabel = c.sleepLabel,
-                        seekGate = c.seekGate,
-                        topRowRequester = c.topRowRequester,
-                        speedLabel = speedChipLabel(c.speed),
-                        fitLabel = fitChipLabel(c.resizePref),
-                        onLock = { c.lockScreen() },
-                        onCycleFit = { c.cycleFit() },
-                        onCycleSpeed = { c.cycleSpeed() },
-                        // consolidation: Settings /
+                        title = title,
+                        episodeLabel = episodeLabel,
+                        isFillerEpisode = isFillerEpisode,
+                        sleepLabel = sleepLabel,
+                        seekGate = seekGate,
+                        topRowRequester = topRowRequester,
+                        speedLabel = speedChipLabel(speed),
+                        fitLabel = fitChipLabel(resizePref),
+                        onLock = { lockScreen() },
+                        onCycleFit = { cycleFit() },
+                        onCycleSpeed = { cycleSpeed() },
+                        // 1.22.10 consolidation: Settings /
                         // Source / Previous live in the top
                         // row; bottom keeps Play, Episodes,
                         // Audio, Subs, Quality, Next only.
                         onSettings = {
-                            c.settingsSection = null
-                            c.settingsOpen = true
+                            settingsSection = null
+                            settingsOpen = true
                         },
                         // Optional buttons (Patch F3):
                         // Settings/Source may hide; Lock,
@@ -10430,29 +14331,29 @@ internal fun PlayerContent(c: PlayerController) {
                             .showSourceButton,
                         // Source changer always visible in
                         // the TV player when a switcher exists
-                        // — even with one source,
+                        // (1.22.11) — even with one source,
                         // where the panel says so plainly.
                         // Labelled "Source: name" so the door
                         // reads as a changer, not a title.
-                        sourceLabel = if (c.args.switchLoader != null &&
-                            c.args.sourceOptions.isNotEmpty()
+                        sourceLabel = if (switchLoader != null &&
+                            sourceOptions.isNotEmpty()
                         ) {
-                            // Auto names its WINNER (
+                            // Auto names its WINNER (reviewer
                             // P2): "Source: Auto · AnimeX",
                             // never a bare "Source" that hides
                             // who is actually serving.
                             when {
-                                c.activeSourceKeyState == "auto" ->
-                                    if (c.activeSourceName.isNullOrBlank()) {
+                                activeSourceKeyState == "auto" ->
+                                    if (activeSourceName.isNullOrBlank()) {
                                         "Source: Auto"
                                     } else {
-                                        "Source: Auto · ${c.activeSourceName}"
+                                        "Source: Auto · $activeSourceName"
                                     }
                                 else -> {
                                     val activeName =
-                                        c.args.sourceOptions.firstOrNull {
-                                            it.key == c.activeSourceKeyState
-                                        }?.name ?: c.activeSourceName
+                                        sourceOptions.firstOrNull {
+                                            it.key == activeSourceKeyState
+                                        }?.name ?: activeSourceName
                                     if (activeName.isNullOrBlank()) {
                                         "Source"
                                     } else {
@@ -10463,99 +14364,99 @@ internal fun PlayerContent(c: PlayerController) {
                         } else {
                             null
                         },
-                        onSource = if (c.args.switchLoader != null &&
-                            c.args.sourceOptions.isNotEmpty()
+                        onSource = if (switchLoader != null &&
+                            sourceOptions.isNotEmpty()
                         ) {
-                            { c.sourcesOpen = true }
+                            { sourcesOpen = true }
                         } else {
                             null
                         },
-                        // (TV Next intermittent): Prev/
+                        // 1.22.13 (TV Next intermittent): Prev/
                         // Next are NEVER suppressed. The old
                         // gate nulled both while a Skip interval
                         // was active (the whole OP/ED, ~90 s
                         // each) or a panel/card was open, so the
                         // pill row lost Next and re-gained it
-                        // later — read by the user as gone
+                        // later — read by the owner as gone
                         // until exit/replay. The Skip pill and
                         // Up Next card sit above the bar, panels
                         // trap focus: nothing overlaps the row.
-                        onPrevEpisode = c.args.onPrev,
-                        onPillRowFocusChanged = { c.tvPillFocused = it }
+                        onPrevEpisode = onPrev,
+                        onPillRowFocusChanged = { tvPillFocused = it }
                     )
                 },
                 bottom = {
                     TvChromeBottomBar(
-                        positionMs = c.positionMs,
-                        durationMs = c.durationMs,
-                        bufferedMs = c.bufferedMs,
-                        seekGate = c.seekGate,
-                        topRowRequester = c.topRowRequester,
-                        onPillRowFocusChanged = { c.tvPillFocused = it },
-                        // : transport wiring — the
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        bufferedMs = bufferedMs,
+                        seekGate = seekGate,
+                        topRowRequester = topRowRequester,
+                        onPillRowFocusChanged = { tvPillFocused = it },
+                        // 1.17.9: transport wiring — the
                         // Pause/Play pill and the seek bar's
                         // setting-driven step.
-                        isPlaying = c.isPlaying,
+                        isPlaying = isPlaying,
                         // TV seek seconds (Patch F5) drive
                         // the seek bar step too.
-                        skipAmountSec = c.tvSeekSec,
-                        timeRemaining = c.timeDisplay ==
+                        skipAmountSec = tvSeekSec,
+                        timeRemaining = timeDisplay ==
                             PlayerPrefs.TIME_REMAINING,
                         showEpisodesButton = com.xanyme.app
                             .ui.theme.AppearanceStore
                             .showEpisodesButton,
                         onTogglePlayPause = {
-                            if (c.exoPlayer.isPlaying) c.exoPlayer.pause() else c.exoPlayer.play()
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
                         },
                         onSeekBy = { delta ->
-                            val target = (c.positionMs + delta)
-                                .coerceIn(0L, if (c.durationMs > 0) c.durationMs else Long.MAX_VALUE)
-                            c.exoPlayer.seekTo(target)
-                            c.positionMs = target
+                            val target = (positionMs + delta)
+                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                            exoPlayer.seekTo(target)
+                            positionMs = target
                         },
-                        onEpisodes = { c.episodesOpen = true },
-                        // : separate direct doors — Audio
+                        onEpisodes = { episodesOpen = true },
+                        // 1.22.6: separate direct doors — Audio
                         // opens Audio only, Subtitles only,
                         // Quality only; Settings gear = full list.
-                        onAudio = { c.settingsSection = "audio"; c.settingsOpen = true },
-                        onSubtitles = { c.settingsSection = "subs"; c.settingsOpen = true },
-                        onQuality = { c.settingsSection = "quality"; c.settingsOpen = true },
+                        onAudio = { settingsSection = "audio"; settingsOpen = true },
+                        onSubtitles = { settingsSection = "subs"; settingsOpen = true },
+                        onQuality = { settingsSection = "quality"; settingsOpen = true },
                         onSettings = if (com.xanyme.app.ui.theme.AppearanceStore.showSettingsButton) {
-                            { c.settingsSection = null; c.settingsOpen = true }
+                            { settingsSection = null; settingsOpen = true }
                         } else {
                             null
                         },
-                        onExternal = { c.openExternalPlayer() },
-                        externalPreparing = c.externalPreparing,
-                        // Skip reach: seek
+                        onExternal = { openExternalPlayer() },
+                        externalPreparing = externalPreparing,
+                        // Skip reach (1.22.11, row 99): seek
                         // Up lands on Skip while its interval
                         // is active — controls-up and after
                         // the 10 s window alike.
-                        skipGate = c.skipGate,
-                        skipActive = c.activeSkip != null &&
-                            !c.autoSkipFor(c.activeSkip?.type) &&
-                            c.prefSkipMode !=
+                        skipGate = skipGate,
+                        skipActive = activeSkip != null &&
+                            !autoSkipFor(activeSkip?.type) &&
+                            prefSkipMode !=
                             PlayerPrefs.SKIP_MODE_OFF,
                         // Next is always composed when a next
-                        // episode exists (see the Prev
+                        // episode exists (1.22.13, see the Prev
                         // note in the top bar): a constant row
                         // also keeps the pill-row focus restorer
                         // pointing at a node that still exists.
-                        onNextEpisode = c.args.onNext
+                        onNextEpisode = onNext
                     )
                 }
             )
-            // The plain note on TV: playerNote's pill
+            // The plain note on TV (1.16.0): playerNote's pill
             // composed only inside the phone chrome before, so a
             // TV recovery — and the sleep timer's pause — happened
             // with nothing on screen. Same pill as the phone's,
             // parked above where the bottom chrome sits.
-            // Locked: suppressed — the
+            // Locked (1.22.9 fresh review): suppressed — the
             // Unlock pill is the only thing on a locked screen.
-            if (!c.screenLocked && !c.loading &&
-                !c.externalReturnAskOpen && !c.externalBounceOpen && c.externalMessage == null &&
-                c.externalPickerChoices == null
-            ) c.seekNote?.let { note ->
+            if (!screenLocked && !loading &&
+                !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
+                externalPickerChoices == null
+            ) seekNote?.let { note ->
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -10571,11 +14472,11 @@ internal fun PlayerContent(c: PlayerController) {
                     )
                 }
             }
-            if (!c.screenLocked && !c.loading &&
-                !c.externalReturnAskOpen && !c.externalBounceOpen && c.externalMessage == null &&
-                c.externalPickerChoices == null
-            ) c.playerNote?.let { note ->
-                // Top, never over subtitles.
+            if (!screenLocked && !loading &&
+                !externalReturnAskOpen && !externalBounceOpen && externalMessage == null &&
+                externalPickerChoices == null
+            ) playerNote?.let { note ->
+                // Top, never over subtitles (1.22.42).
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -10587,8 +14488,8 @@ internal fun PlayerContent(c: PlayerController) {
                     Text(note, color = Color.White, fontSize = su(15f))
                 }
             }
-        } else if (c.chromeMounted) {
-            // Method-size split: the phone chrome
+        } else if (chromeMounted) {
+            // Method-size split (1.22.68): the phone chrome
             // is a local composable so its bytecode leaves
             // PlayerCore's content lambda (JVM 64k method
             // limit, hit when patches C/D/F grew the chrome).
@@ -10596,7 +14497,7 @@ internal fun PlayerContent(c: PlayerController) {
             // only the method boundary is new.
             @Composable
             fun androidx.compose.foundation.layout.BoxScope.PhoneChrome() {
-            // Phone chrome (user pick A — YouTube
+            // Phone chrome (1.22.13, owner pick A — YouTube
             // style, icons only; mock
             // proactivity/youtube-player-options/options.png):
             // top-left back + episode, top-right small
@@ -10608,7 +14509,7 @@ internal fun PlayerContent(c: PlayerController) {
             // the Settings panel (Source switch row there),
             // exactly as the mock's shape implies. Subtitles
             // ride the bottom-offset budget above this bar
-            // and the
+            // (row 127) and the
             // Skip pill / note / Up Next card park above it.
             // Patch C: every door is a 48x48dp hit area
             // with the icon at its old visual size and a
@@ -10722,23 +14623,23 @@ internal fun PlayerContent(c: PlayerController) {
                         )
                     }
                 }
-            if (c.statsHud && !c.inPip) {
-                val activeHost = c.currentLink?.url?.let {
+            if (statsHud && !inPip) {
+                val activeHost = currentLink?.url?.let {
                     runCatching { java.net.URI(it).host }.getOrNull()
                 }
                 val hudText = formatStatsHudText(
-                    streamInfo = c.streamInfoSummary,
-                    bufferedAheadMs = (c.exoPlayer.bufferedPosition - c.exoPlayer.currentPosition)
+                    streamInfo = streamInfoSummary,
+                    bufferedAheadMs = (exoPlayer.bufferedPosition - exoPlayer.currentPosition)
                         .coerceAtLeast(0L),
-                    droppedFrames = c.droppedFramesCount,
-                    decoderSoftware = c.decoderSoftware,
-                    decoderName = c.activeVideoDecoder,
+                    droppedFrames = droppedFramesCount,
+                    decoderSoftware = decoderSoftware,
+                    decoderName = activeVideoDecoder,
                     host = activeHost
                 )
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(start = c.sidePad + 8.dp, top = 58.dp)
+                        .padding(start = sidePad + 8.dp, top = 58.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color.Black.copy(alpha = 0.68f))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
@@ -10746,8 +14647,8 @@ internal fun PlayerContent(c: PlayerController) {
                     Text(
                         text = hudText,
                         color = Color.White.copy(alpha = 0.92f),
-                        fontSize = if (c.isTv) 12.sp else 11.sp,
-                        lineHeight = if (c.isTv) 16.sp else 15.sp,
+                        fontSize = if (isTv) 12.sp else 11.sp,
+                        lineHeight = if (isTv) 16.sp else 15.sp,
                         fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
                     )
                 }
@@ -10758,8 +14659,8 @@ internal fun PlayerContent(c: PlayerController) {
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        alpha = c.chromeProgress
-                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) -16.dp.toPx() * (1f - c.chromeProgress) else 0f
+                        alpha = chromeProgress
+                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) -16.dp.toPx() * (1f - chromeProgress) else 0f
                     }
                     .background(
                         Brush.verticalGradient(
@@ -10771,7 +14672,7 @@ internal fun PlayerContent(c: PlayerController) {
                     )
                     // 2dp pad + 48dp doors = the old
                     // 52dp bar; icon centres unchanged.
-                    .padding(horizontal = c.sidePad, vertical = 2.dp),
+                    .padding(horizontal = sidePad, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val backInteraction = remember {
@@ -10792,7 +14693,7 @@ internal fun PlayerContent(c: PlayerController) {
                             role = androidx.compose.ui
                                 .semantics.Role.Button,
                             onClickLabel = "Back"
-                        ) { c.args.onBack() },
+                        ) { onBack() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -10803,7 +14704,7 @@ internal fun PlayerContent(c: PlayerController) {
                     )
                 }
                 Text(
-                    c.args.episodeLabel, color = Color.White,
+                    episodeLabel, color = Color.White,
                     fontSize = 16.sp,
                     fontWeight = androidx.compose.ui.text
                         .font.FontWeight.Medium,
@@ -10813,13 +14714,13 @@ internal fun PlayerContent(c: PlayerController) {
                     modifier = Modifier.weight(1f)
                 )
                 iconDoor(Icons.Filled.Lock, "Lock", Modifier) {
-                    c.lockScreen()
+                    lockScreen()
                 }
-                if (c.pipAction != null) {
+                if (pipAction != null) {
                     iconDoor(
                         Icons.Filled.PictureInPictureAlt, "PiP",
                         Modifier
-                    ) { c.pipAction?.invoke() }
+                    ) { pipAction.invoke() }
                 }
                 // Optional button (Patch F3): Settings
                 // may hide; Lock/PiP never do. gearGate
@@ -10829,17 +14730,17 @@ internal fun PlayerContent(c: PlayerController) {
                 ) {
                     iconDoor(
                         Icons.Filled.Settings, "Settings",
-                        Modifier.focusGate(c.gearGate)
+                        Modifier.focusGate(gearGate)
                     ) {
-                        c.settingsSection = null; c.settingsOpen = true
+                        settingsSection = null; settingsOpen = true
                     }
                 }
             }
             // Bottom bar: thin seek, then time left + icon
             // doors right, on a bottom gradient scrim.
-            val qualityDoorLabel = c.currentLink?.resolution
+            val qualityDoorLabel = currentLink?.resolution
                 ?.let { "${it}p" }
-                ?: c.currentLink?.quality?.let { q ->
+                ?: currentLink?.quality?.let { q ->
                     Regex("""(\d{3,4})\s?p\b""", RegexOption.IGNORE_CASE)
                         .find(q)?.groupValues?.get(1)?.let { "${it}p" }
                 }
@@ -10849,8 +14750,8 @@ internal fun PlayerContent(c: PlayerController) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
-                        alpha = c.chromeProgress
-                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) 16.dp.toPx() * (1f - c.chromeProgress) else 0f
+                        alpha = chromeProgress
+                        translationY = if (com.xanyme.app.ui.theme.XMotion.isOn) 16.dp.toPx() * (1f - chromeProgress) else 0f
                     }
                     .background(
                         Brush.verticalGradient(
@@ -10861,7 +14762,7 @@ internal fun PlayerContent(c: PlayerController) {
                         )
                     )
                     // Bottom band owns its touches while
-                    // the chrome is visible: a
+                    // the chrome is visible (1.23.22): a
                     // missed seek tap or a tap in the gaps
                     // between doors must never fall through
                     // to the picture's double-tap seek.
@@ -10888,17 +14789,17 @@ internal fun PlayerContent(c: PlayerController) {
                     // centred on the track) + 48dp door
                     // row. Door icon centres stay 26dp
                     // from the bottom as before.
-                    .padding(horizontal = c.sidePad, vertical = 2.dp)
+                    .padding(horizontal = sidePad, vertical = 2.dp)
             ) {
-                val seekFraction = c.seekScrubFraction ?: if (
-                    c.durationMs > 0
+                val seekFraction = seekScrubFraction ?: if (
+                    durationMs > 0
                 ) {
-                    (c.positionMs.toFloat() / c.durationMs)
+                    (positionMs.toFloat() / durationMs)
                         .coerceIn(0f, 1f)
                 } else {
                     0f
                 }
-                // Custom seek strip (phone only;
+                // Custom seek strip (1.23.22, phone only;
                 // TV D-pad seek is the TV chrome's, untouched).
                 // The old M3 Slider sat offset inside a 48dp
                 // strip with ~10dp of live area below the
@@ -10915,7 +14816,7 @@ internal fun PlayerContent(c: PlayerController) {
                 // the whole press; release restarts its clock.
                 val seekHitDp = (60f * controlsScale)
                     .coerceIn(56f, 64f).dp
-                val seekThumbDp = if (c.seekScrubbing) {
+                val seekThumbDp = if (seekScrubbing) {
                     24.dp
                 } else {
                     (19f * controlsScale)
@@ -10925,7 +14826,7 @@ internal fun PlayerContent(c: PlayerController) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(seekHitDp)
-                        .focusGate(c.seekGate)
+                        .focusGate(seekGate)
                         .focusable()
                         .semantics {
                             contentDescription = "Seek"
@@ -10934,28 +14835,28 @@ internal fun PlayerContent(c: PlayerController) {
                                     seekFraction, 0f..1f
                                 )
                             setProgress { frac ->
-                                if (c.durationMs > 0) {
+                                if (durationMs > 0) {
                                     val target = (frac
                                         .coerceIn(0f, 1f) *
-                                        c.durationMs).toLong()
-                                    c.exoPlayer.seekTo(target)
-                                    c.positionMs = target
+                                        durationMs).toLong()
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
                                     true
                                 } else {
                                     false
                                 }
                             }
                         }
-                        .pointerInput(c.exoPlayer, c.durationMs) {
+                        .pointerInput(exoPlayer, durationMs) {
                             val touchSlop =
                                 viewConfiguration.touchSlop
                             fun seekToFraction(frac: Float) {
-                                if (c.durationMs > 0) {
+                                if (durationMs > 0) {
                                     val target =
-                                        (frac * c.durationMs)
+                                        (frac * durationMs)
                                             .toLong()
-                                    c.exoPlayer.seekTo(target)
-                                    c.positionMs = target
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
                                 }
                             }
                             awaitPointerEventScope {
@@ -10967,13 +14868,13 @@ internal fun PlayerContent(c: PlayerController) {
                                             it.pressed
                                         } ?: continue
                                     down.consume()
-                                    c.seekScrubbing = true
-                                    c.controlsVisible = true
+                                    seekScrubbing = true
+                                    controlsVisible = true
                                     var frac = seekFractionForX(
                                         down.position.x,
                                         size.width.toFloat()
                                     )
-                                    c.seekScrubFraction = frac
+                                    seekScrubFraction = frac
                                     // Tap seeks immediately,
                                     // on finger down.
                                     seekToFraction(frac)
@@ -11019,7 +14920,7 @@ internal fun PlayerContent(c: PlayerController) {
                                                         size.width
                                                             .toFloat()
                                                     )
-                                                c.seekScrubFraction =
+                                                seekScrubFraction =
                                                     frac
                                             }
                                         }
@@ -11028,9 +14929,9 @@ internal fun PlayerContent(c: PlayerController) {
                                         // drop the preview,
                                         // free auto-hide and
                                         // restart its clock.
-                                        c.seekScrubbing = false
-                                        c.seekScrubFraction = null
-                                        c.controlsTick++
+                                        seekScrubbing = false
+                                        seekScrubFraction = null
+                                        controlsTick++
                                     }
                                 }
                             }
@@ -11056,10 +14957,10 @@ internal fun PlayerContent(c: PlayerController) {
                         // drawn under the played segment,
                         // so only the ahead part shows.
                         val bufferedFraction = if (
-                            c.durationMs > 0
+                            durationMs > 0
                         ) {
-                            (c.bufferedMs.toFloat() /
-                                c.durationMs).coerceIn(
+                            (bufferedMs.toFloat() /
+                                durationMs).coerceIn(
                                     seekFraction, 1f
                                 )
                         } else {
@@ -11084,7 +14985,7 @@ internal fun PlayerContent(c: PlayerController) {
                     }
                     // Press halo + thumb, centred on the
                     // track; white by default, no accent.
-                    if (c.seekScrubbing) {
+                    if (seekScrubbing) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterStart)
@@ -11134,7 +15035,7 @@ internal fun PlayerContent(c: PlayerController) {
                     // progress (the full-height ED segment
                     // at the end read as played at 0:01).
                     if (com.xanyme.app.ui.theme.AppearanceStore.seekbarMarkers &&
-                        c.skipMatched.isNotEmpty() && c.durationMs > 0
+                        skipMatched.isNotEmpty() && durationMs > 0
                     ) {
                         androidx.compose.foundation.Canvas(
                             modifier = Modifier
@@ -11142,12 +15043,12 @@ internal fun PlayerContent(c: PlayerController) {
                                 .height(5.dp)
                                 .align(Alignment.Center)
                         ) {
-                            val durSec = c.durationMs / 1000.0
+                            val durSec = durationMs / 1000.0
                             val tickH = size.height * 0.45f
                             val tickY =
                                 (size.height - tickH) / 2f
                             val tickW = 2.dp.toPx()
-                            for (iv in c.skipMatched) {
+                            for (iv in skipMatched) {
                                 val markerColor = when (iv.type) {
                                     "op", "mixed-op" ->
                                         com.xanyme.app.ui.theme.SemanticColors.Warning.copy(alpha = 0.60f)
@@ -11178,7 +15079,7 @@ internal fun PlayerContent(c: PlayerController) {
                         }
                     }
                     // Scrub time bubble above the thumb.
-                    if (c.seekScrubbing && c.durationMs > 0) {
+                    if (seekScrubbing && durationMs > 0) {
                         val bubbleX = (
                             maxWidth * seekFraction - 32.dp
                             ).coerceIn(
@@ -11208,8 +15109,8 @@ internal fun PlayerContent(c: PlayerController) {
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                c.fmt(
-                                    (seekFraction * c.durationMs)
+                                fmt(
+                                    (seekFraction * durationMs)
                                         .toLong()
                                 ),
                                 color = Color.White,
@@ -11225,10 +15126,10 @@ internal fun PlayerContent(c: PlayerController) {
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val shownPositionMs = if (c.seekScrubbing) {
-                        (seekFraction * c.durationMs).toLong()
+                    val shownPositionMs = if (seekScrubbing) {
+                        (seekFraction * durationMs).toLong()
                     } else {
-                        c.positionMs
+                        positionMs
                     }
                     Text(
                         // Time display (Patch F3): elapsed +
@@ -11239,12 +15140,12 @@ internal fun PlayerContent(c: PlayerController) {
                         // before any essential door is
                         // pushed off the row.
                         if (narrowPortrait) {
-                            if (c.timeDisplay ==
+                            if (timeDisplay ==
                                 PlayerPrefs.TIME_REMAINING &&
-                                c.durationMs > 0
+                                durationMs > 0
                             ) {
                                 "-" + playerTimeLabel(
-                                    (c.durationMs -
+                                    (durationMs -
                                         shownPositionMs)
                                         .coerceAtLeast(0L)
                                 )
@@ -11254,8 +15155,8 @@ internal fun PlayerContent(c: PlayerController) {
                         } else {
                             playerTimeDisplayLabel(
                                 shownPositionMs,
-                                c.durationMs,
-                                c.timeDisplay ==
+                                durationMs,
+                                timeDisplay ==
                                     PlayerPrefs.TIME_REMAINING
                             )
                         },
@@ -11272,8 +15173,8 @@ internal fun PlayerContent(c: PlayerController) {
                     if (!narrowPortrait) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
-                    if (c.args.episodeNumbers.isNotEmpty() &&
-                        c.args.onSelectEpisode != null &&
+                    if (episodeNumbers.isNotEmpty() &&
+                        onSelectEpisode != null &&
                         // Optional button (Patch F3); on
                         // narrow portrait under 400dp it
                         // leaves the bottom row (P2-2) —
@@ -11287,30 +15188,30 @@ internal fun PlayerContent(c: PlayerController) {
                             .showEpisodesButton
                     ) {
                         iconDoor(Icons.Filled.List, "Episodes", Modifier) {
-                            c.episodesOpen = true
+                            episodesOpen = true
                         }
                     }
                     iconDoor(Icons.Filled.Audiotrack, "Audio", Modifier) {
-                        c.settingsSection = "audio"; c.settingsOpen = true
+                        settingsSection = "audio"; settingsOpen = true
                     }
                     textDoor("CC", "Subtitles") {
-                        c.settingsSection = "subs"; c.settingsOpen = true
+                        settingsSection = "subs"; settingsOpen = true
                     }
                     textDoor(qualityDoorLabel, "Quality") {
-                        c.settingsSection = "quality"; c.settingsOpen = true
+                        settingsSection = "quality"; settingsOpen = true
                     }
                     // External beside Quality/Audio/CC
-                    // (user: no External option in
+                    // (owner 1.22.39: no External option in
                     // the player). Plays the SELECTED
                     // server/audio/subtitles full stream
                     // at the current place. Visible
                     // "External" label when the row has
                     // room (landscape / wide phone, P1
-                    // ); the icon alone on a narrow
+                    // 1.22.40); the icon alone on a narrow
                     // portrait row.
-                    if (c.externalPreparing) {
+                    if (externalPreparing) {
                         // One tap = one launch, visibly
-                        // : spinner + plain words
+                        // (1.22.41): spinner + plain words
                         // while the handoff resolves; taps
                         // here are ignored by the guard.
                         Row(
@@ -11362,19 +15263,19 @@ internal fun PlayerContent(c: PlayerController) {
                         textDoor(
                             "External", "External player"
                         ) {
-                            c.openExternalPlayer()
+                            openExternalPlayer()
                         }
                     } else {
                         iconDoor(
                             Icons.Filled.OpenInNew,
                             "External player", Modifier
                         ) {
-                            c.openExternalPlayer()
+                            openExternalPlayer()
                         }
                     }
-                    if (c.args.onNext != null) {
+                    if (onNext != null) {
                         iconDoor(Icons.Filled.SkipNext, "Next", Modifier) {
-                            c.args.onNext?.invoke()
+                            onNext()
                         }
                     }
                 }
@@ -11387,8 +15288,8 @@ internal fun PlayerContent(c: PlayerController) {
                 modifier = Modifier
                     .align(Alignment.Center)
                     .graphicsLayer {
-                        alpha = c.chromeProgress
-                        val s = if (com.xanyme.app.ui.theme.XMotion.isOn) 0.96f + 0.04f * c.chromeProgress else 1f
+                        alpha = chromeProgress
+                        val s = if (com.xanyme.app.ui.theme.XMotion.isOn) 0.96f + 0.04f * chromeProgress else 1f
                         scaleX = s
                         scaleY = s
                     },
@@ -11422,13 +15323,13 @@ internal fun PlayerContent(c: PlayerController) {
                                     ),
                             role = androidx.compose.ui
                                 .semantics.Role.Button,
-                            onClickLabel = "Back ${c.skipAmountSec} seconds"
+                            onClickLabel = "Back $skipAmountSec seconds"
                         ) {
-                            val target = (c.positionMs - c.skipAmountSec * 1000L)
-                                .coerceIn(0L, if (c.durationMs > 0) c.durationMs else Long.MAX_VALUE)
-                            c.exoPlayer.seekTo(target)
-                            c.positionMs = target
-                            c.consumeDoubleTapChromeRestore()
+                            val target = (positionMs - skipAmountSec * 1000L)
+                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                            exoPlayer.seekTo(target)
+                            positionMs = target
+                            consumeDoubleTapChromeRestore()
                         }
                 ) {
                     Icon(
@@ -11438,7 +15339,7 @@ internal fun PlayerContent(c: PlayerController) {
                         modifier = Modifier.size(28.dp)
                     )
                     Text(
-                        "${c.skipAmountSec}", color = Color.White,
+                        "$skipAmountSec", color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.SemiBold
@@ -11450,25 +15351,25 @@ internal fun PlayerContent(c: PlayerController) {
                         .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(Color.Black.copy(alpha = 0.55f))
                         .clickable(
-                            onClickLabel = if (c.isPlaying) "Pause" else "Play"
+                            onClickLabel = if (isPlaying) "Pause" else "Play"
                         ) {
-                            if (c.exoPlayer.isPlaying) {
-                                c.exoPlayer.pause()
+                            if (exoPlayer.isPlaying) {
+                                exoPlayer.pause()
                             } else {
-                                c.exoPlayer.play()
+                                exoPlayer.play()
                             }
-                            c.consumeDoubleTapChromeRestore()
+                            consumeDoubleTapChromeRestore()
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    if (c.buffering) {
+                    if (buffering) {
                         com.xanyme.app.ui.theme.MotionProgressIndicator(
                             color = AccentStore.currentOnDark.color,
                             modifier = Modifier.size(36.dp)
                         )
                     } else {
                         AnimatedContent(
-                            targetState = c.isPlaying,
+                            targetState = isPlaying,
                             transitionSpec =
                                 com.xanyme.app.ui.tv.TvMotion.swap(),
                             label = "playPauseIcon"
@@ -11504,17 +15405,17 @@ internal fun PlayerContent(c: PlayerController) {
                                     ),
                             role = androidx.compose.ui
                                 .semantics.Role.Button,
-                            onClickLabel = "Forward ${c.skipAmountSec} seconds"
+                            onClickLabel = "Forward $skipAmountSec seconds"
                         ) {
-                            val target = (c.positionMs + c.skipAmountSec * 1000L)
-                                .coerceIn(0L, if (c.durationMs > 0) c.durationMs else Long.MAX_VALUE)
-                            c.exoPlayer.seekTo(target)
-                            c.positionMs = target
-                            c.consumeDoubleTapChromeRestore()
+                            val target = (positionMs + skipAmountSec * 1000L)
+                                .coerceIn(0L, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+                            exoPlayer.seekTo(target)
+                            positionMs = target
+                            consumeDoubleTapChromeRestore()
                         }
                 ) {
                     Text(
-                        "${c.skipAmountSec}", color = Color.White,
+                        "$skipAmountSec", color = Color.White,
                         fontSize = 15.sp,
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.SemiBold
@@ -11528,32 +15429,33 @@ internal fun PlayerContent(c: PlayerController) {
                 }
             }
         }
-        // Failover / playing note (own layer
-        // fresh review): a quiet pill low on the
+        // Failover / playing note (1.1.7; own layer
+        // 1.22.9 fresh review): a quiet pill low on the
         // picture when the player recovered on its own.
         // Servers that didn't answer are named ONLY in the
-        // Quality panel, never here. It
+        // Quality panel, never here (owner, 1.22.27). It
         // rides playerNoteAlpha, NOT the chrome: hiding the
         // controls (tap-off, 5 s auto-hide) must not take
         // the news with them. Locked/PiP suppress it (only
         // Unlock shows locked); while Prev/Next is up it
         // lifts above that row instead of overlapping it,
         // and with the controls hidden it settles lower.
-        // Never over the select-player dialog (// ): Another player / Back stay uncovered.
-        if (!c.isTv && !c.screenLocked && !c.inPip && !c.loading &&
-            c.streamError == null && c.resumePrompt == null &&
-            !c.externalReturnAskOpen && !c.externalBounceOpen &&
-            c.externalMessage == null &&
-            c.externalPickerChoices == null
+        // Never over the select-player dialog (owner,
+        // 1.22.27): Another player / Back stay uncovered.
+        if (!isTv && !screenLocked && !inPip && !loading &&
+            streamError == null && resumePrompt == null &&
+            !externalReturnAskOpen && !externalBounceOpen &&
+            externalMessage == null &&
+            externalPickerChoices == null
         ) {
-            c.playerNote?.let { note ->
-                // Top, never over subtitles:
+            playerNote?.let { note ->
+                // Top, never over subtitles (1.22.42):
                 // the return note sat on the caption
                 // line at the bottom.
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .graphicsLayer { alpha = c.playerNoteAlpha }
+                        .graphicsLayer { alpha = playerNoteAlpha }
                         .padding(
                             start = 20.dp, end = 20.dp,
                             top = 72.dp
@@ -11579,17 +15481,17 @@ internal fun PlayerContent(c: PlayerController) {
         // covering subtitles at the bottom. Panels and
         // external dialogs suppress it like the note;
         // the error views carry their own door button.
-        c.unlockDoor?.let { door ->
-            if (!c.screenLocked && !c.inPip &&
-                c.streamError == null && c.resumePrompt == null &&
-                !c.settingsOpen && !c.sourcesOpen && !c.episodesOpen &&
-                !c.externalReturnAskOpen &&
-                !c.externalBounceOpen && c.externalMessage == null &&
-                c.externalPickerChoices == null &&
-                (c.controlsVisible || c.loading || c.sourceSwitching)
+        unlockDoor?.let { door ->
+            if (!screenLocked && !inPip &&
+                streamError == null && resumePrompt == null &&
+                !settingsOpen && !sourcesOpen && !episodesOpen &&
+                !externalReturnAskOpen &&
+                !externalBounceOpen && externalMessage == null &&
+                externalPickerChoices == null &&
+                (controlsVisible || loading || sourceSwitching)
             ) {
                 Button(
-                    onClick = { c.openUnlockDoor() },
+                    onClick = { openUnlockDoor() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentStore.currentOnDark.color,
                         contentColor = AccentStore.onColorOnDark
@@ -11599,10 +15501,10 @@ internal fun PlayerContent(c: PlayerController) {
                         .align(Alignment.TopCenter)
                         .padding(
                             start = 20.dp, end = 20.dp,
-                            top = if (c.isTv) du(124f) else 120.dp
+                            top = if (isTv) du(124f) else 120.dp
                         )
                         .tvFocus(
-                            c.isTv,
+                            isTv,
                             RoundedCornerShape(20.dp),
                             ringColor = AccentStore.onColorOnDark
                         )
@@ -11621,23 +15523,23 @@ internal fun PlayerContent(c: PlayerController) {
                         },
                         fontWeight = androidx.compose.ui.text
                             .font.FontWeight.Bold,
-                        fontSize = if (c.isTv) su(15f) else 15.sp,
+                        fontSize = if (isTv) su(15f) else 15.sp,
                         maxLines = 1, softWrap = false
                     )
                 }
             }
         }
-        // External handoff in flight: a standing
+        // External handoff in flight (1.22.41): a standing
         // plain note that does NOT fade like playerNote —
         // a changed-server preflight can take seconds and
         // silence read as a dead tap. Clears the moment
         // the picker/other player opens or it blocks.
-        if (c.externalPreparing && !c.screenLocked && !c.inPip) {
+        if (externalPreparing && !screenLocked && !inPip) {
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(
-                        top = if (c.isTv) du(72f) else 72.dp
+                        top = if (isTv) du(72f) else 72.dp
                     )
                     .clip(
                         androidx.compose.foundation.shape
@@ -11656,13 +15558,13 @@ internal fun PlayerContent(c: PlayerController) {
                 Text(
                     "Opening in the other player…",
                     color = Color.White,
-                    fontSize = if (c.isTv) su(15f) else 15.sp
+                    fontSize = if (isTv) su(15f) else 15.sp
                 )
             }
         }
         },
         {
-        // The ONE hand-pick road: a pending/
+        // The ONE hand-pick road (1.23.20): a pending/
         // failed server tapped in the Quality/Server
         // tab, in EVERY state — playing, loading, or
         // failed with nothing playing. Extract exactly
@@ -11686,12 +15588,12 @@ internal fun PlayerContent(c: PlayerController) {
             // and always answered STALE — a dead
             // Retry on dropped-only rows.
             val fetchSlotId = row.slotId.ifBlank { row.name }
-            val sid = c.pendingSourceId
-            val epUrl = c.pendingEpisodeUrl
+            val sid = pendingSourceId
+            val epUrl = pendingEpisodeUrl
             if (sid == 0L || epUrl.isBlank()) {
-                c.playerNote =
+                playerNote =
                     "That server can't be tried here"
-                c.pickOutcome = row.name +
+                pickOutcome = row.name +
                     " — can't be tried here"
                 return
             }
@@ -11701,14 +15603,14 @@ internal fun PlayerContent(c: PlayerController) {
             // every impatient tap; the in-flight
             // pick keeps its original clock instead.
             // A different server still supersedes.
-            if (c.pendingPickBusy == slotId &&
-                c.pendingPickIdentity ==
+            if (pendingPickBusy == slotId &&
+                pendingPickIdentity ==
                     "$sid|$epUrl|$slotId" &&
-                c.pendingPickJob?.isActive == true
+                pendingPickJob?.isActive == true
             ) {
                 return
             }
-            val wasEmpty = c.videos.isEmpty()
+            val wasEmpty = videos.isEmpty()
             // Supersede for real: a newer tap cancels
             // the older pick job AND the resolve it
             // replaced (generation bump), instead of
@@ -11716,24 +15618,24 @@ internal fun PlayerContent(c: PlayerController) {
             // source. Visible feedback on every tap,
             // busy on that row only, plain words (no
             // server name outside the tab).
-            c.pendingPickJob?.cancel()
-            val pickGeneration = ++c.sourceGeneration
-            c.currentResolveGeneration = pickGeneration
-            c.resolveJob?.cancel()
-            c.resolveJob = null
-            c.resolveJobKind = ""
-            c.externalPrepareToken++
-            c.externalPreparing = false
-            c.pendingPickBusy = slotId
-            c.pickOutcome = "Loading ${row.name}\u2026"
-            c.pendingPickIdentity = "$sid|$epUrl|$slotId"
-            c.stopLoadAllAndDrain()
-            c.autoPendingFallbacks = 0
-            c.watchdogState = c.watchdogState.onResolveStart(android.os.SystemClock.elapsedRealtime(), true)
+            pendingPickJob?.cancel()
+            val pickGeneration = ++sourceGeneration
+            currentResolveGeneration = pickGeneration
+            resolveJob?.cancel()
+            resolveJob = null
+            resolveJobKind = ""
+            externalPrepareToken++
+            externalPreparing = false
+            pendingPickBusy = slotId
+            pickOutcome = "Loading ${row.name}\u2026"
+            pendingPickIdentity = "$sid|$epUrl|$slotId"
+            stopLoadAllAndDrain()
+            autoPendingFallbacks = 0
+            watchdogState = watchdogState.onResolveStart(android.os.SystemClock.elapsedRealtime(), true)
             if (wasEmpty) {
-                c.loading = true
+                loading = true
             }
-            c.pendingPickJob = c.scope.launch {
+            pendingPickJob = scope.launch {
                 val thisPickJob = coroutineContext[Job]
                 var played = false
                 var pickRateLimited = false
@@ -11747,36 +15649,36 @@ internal fun PlayerContent(c: PlayerController) {
                     rateLimited: Boolean = false
                 ) {
                     if (pickGeneration !=
-                        c.sourceGeneration
+                        sourceGeneration
                     ) {
                         return
                     }
                     pickRateLimited = rateLimited
-                    c.finishResolve(pickGeneration)
-                    c.sourceSwitching = false
+                    finishResolve(pickGeneration)
+                    sourceSwitching = false
                     val plain = reason.trim().ifBlank {
                         "That server didn't answer"
                     }
                     // Named plain reason in-panel
-                    // : 429 wait / blocked /
+                    // (1.23.30): 429 wait / blocked /
                     // our link handling / timeout
                     // stay distinct, never silent.
-                    c.pickOutcome = tapFailureOutcome(
+                    pickOutcome = tapFailureOutcome(
                         row.name, plain
                     )
-                    c.manualPickLabel = ""
-                    c.manualPickUrl = ""
-                    if (c.videos.isEmpty()) {
-                        c.loading = false
-                        c.loadError = StageException(
+                    manualPickLabel = ""
+                    manualPickUrl = ""
+                    if (videos.isEmpty()) {
+                        loading = false
+                        loadError = StageException(
                             "Loading videos",
                             "Couldn't play this episode.",
                             plain
                         )
-                        c.playerNote = plain +
+                        playerNote = plain +
                             " — try another in Quality"
                     } else {
-                        c.playerNote = plain +
+                        playerNote = plain +
                             " — the servers here still play"
                     }
                 }
@@ -11791,11 +15693,11 @@ internal fun PlayerContent(c: PlayerController) {
                                 .fetchPendingManual(
                                     sid, epUrl,
                                     fetchSlotId,
-                                    c.args.mediaId
+                                    mediaId
                                 )
                         }
                     if (pickGeneration !=
-                        c.sourceGeneration
+                        sourceGeneration
                     ) {
                         // Superseded by a newer tap:
                         // its row is the busy one now,
@@ -11859,7 +15761,7 @@ internal fun PlayerContent(c: PlayerController) {
                             val incoming = fetched.toLinks(
                                 baseUrl,
                                 PlaybackSettings
-                                    .preferredSubType(c.context)
+                                    .preferredSubType(context)
                             ).links
                             if (incoming.isEmpty()) {
                                 // Videos arrived but none
@@ -11888,69 +15790,69 @@ internal fun PlayerContent(c: PlayerController) {
                                 pickFailed(unusableReason)
                             } else {
                                 val playingBeforePick =
-                                    c.currentIndex
+                                    currentIndex
                                 val beforePickSignature =
-                                    c.subtitleSignature(
-                                        c.videos.getOrNull(
-                                            c.currentIndex
+                                    subtitleSignature(
+                                        videos.getOrNull(
+                                            currentIndex
                                         )
                                     )
                                 val (mergedPick, freshPick) =
                                     mergeIncomingLinks(
-                                        c.videos, incoming
+                                        videos, incoming
                                     )
-                                c.videos = borrowSiblingSubtitles(
+                                videos = borrowSiblingSubtitles(
                                     mergedPick,
-                                    c.provenNoTextUrls()
+                                    provenNoTextUrls()
                                 )
                                 // Identity + intent target
-                                // : never
+                                // (gate P1-10): never
                                 // URL-only (wrong language
                                 // at a shared URL), never
                                 // merely ranked-first.
                                 val target =
                                     manualPendingTargetIndex(
-                                        c.videos, incoming,
+                                        videos, incoming,
                                         freshPick,
-                                        c.playbackIntent
+                                        playbackIntent
                                             ?.resolution
                                             ?: PlaybackSettings
                                                 .preferredQuality(
-                                                    c.context
+                                                    context
                                                 )
                                     )
                                 if (target >= 0) {
-                                    val link = c.videos[target]
-                                    val dubLang = c.videos
-                                        .getOrNull(c.currentIndex)
+                                    val link = videos[target]
+                                    val dubLang = videos
+                                        .getOrNull(currentIndex)
                                         ?.audioUrls
                                         ?.map { it.first }
                                         ?.elementAtOrNull(
-                                            c.audioPick
+                                            audioPick
                                         )
-                                    c.currentIndex = target
-                                    c.hlsRetriedIndex = -1
-                                    c.untypedRetriedIndex = -1
-                                    c.streamSniffRetriedIndex = -1
-                                    c.headerRetriedIndex = -1
-                                    c.applyServerAudioIntent(
+                                    currentIndex = target
+                                    hlsRetriedIndex = -1
+                                    untypedRetriedIndex = -1
+                                    streamSniffRetriedIndex = -1
+                                    headerRetriedIndex = -1
+                                    applyServerAudioIntent(
                                         link, dubLang,
                                         explicitPick = true
                                     )
-                                    c.queueManualQualityIntent(
+                                    queueManualQualityIntent(
                                         link,
-                                        c.effectiveTypeForLink(link)
+                                        effectiveTypeForLink(link)
                                     )
                                     val pickResumeMs = maxOf(
-                                        c.exoPlayer
+                                        exoPlayer
                                             .currentPosition
                                             .coerceAtLeast(0L),
-                                        if (c.pendingSeekMs >
-                                            c.exoPlayer
+                                        if (pendingSeekMs >
+                                            exoPlayer
                                                 .currentPosition +
                                             2_000L
                                         ) {
-                                            c.pendingSeekMs
+                                            pendingSeekMs
                                         } else {
                                             0L
                                         }
@@ -11968,31 +15870,31 @@ internal fun PlayerContent(c: PlayerController) {
                                     val goesExternal =
                                         ExternalPlayer
                                             .pendingPickGoesExternal(
-                                                c.playerChoice,
-                                                c.externalUsedThisEpisode
+                                                playerChoice,
+                                                externalUsedThisEpisode
                                             )
                                     if (!goesExternal &&
                                         target ==
                                         playingBeforePick &&
-                                        c.subtitleSignature(link) !=
+                                        subtitleSignature(link) !=
                                         beforePickSignature &&
                                         link.subtitleUrls
                                             .isNotEmpty() &&
-                                        c.subPref != "off" &&
-                                        !c.subtitleIntentOff()
+                                        subPref != "off" &&
+                                        !subtitleIntentOff()
                                     ) {
                                         // Hand pick landed on
                                         // the playing server
                                         // with new subtitles:
                                         // re-attach in place,
                                         // manual overrides kept.
-                                        c.subtitleReattachKey =
+                                        subtitleReattachKey =
                                             link.url + "|" +
-                                                c.subtitleSignature(
+                                                subtitleSignature(
                                                     link
                                                 )
                                     } else {
-                                        c.prepare(
+                                        prepare(
                                             link,
                                             pickResumeMs,
                                             when {
@@ -12006,8 +15908,8 @@ internal fun PlayerContent(c: PlayerController) {
                                                 // paused prepare
                                                 // behind a
                                                 // spinner.
-                                                wasEmpty || c.streamError != null || !c.firstFrameRendered -> true
-                                                else -> c.exoPlayer
+                                                wasEmpty || streamError != null || !firstFrameRendered -> true
+                                                else -> exoPlayer
                                                     .playWhenReady
                                             }
                                         )
@@ -12018,45 +15920,45 @@ internal fun PlayerContent(c: PlayerController) {
                                     // the serving road now,
                                     // spinner/error/switch
                                     // flags all settle.
-                                    c.servingSourceId = sid
-                                    c.servingEpisodeUrl = epUrl
-                                    c.loading = false
-                                    c.loadError = null
-                                    c.streamError = null
-                                    c.sourceSwitching = false
-                                    c.finishResolve(
+                                    servingSourceId = sid
+                                    servingEpisodeUrl = epUrl
+                                    loading = false
+                                    loadError = null
+                                    streamError = null
+                                    sourceSwitching = false
+                                    finishResolve(
                                         pickGeneration
                                     )
                                     if (goesExternal) {
-                                        c.settingsOpen = false
-                                        c.manualPickLabel = ""
-                                        c.manualPickUrl = ""
-                                        c.playerNote =
+                                        settingsOpen = false
+                                        manualPickLabel = ""
+                                        manualPickUrl = ""
+                                        playerNote =
                                             "Opening in the other player"
-                                        c.launchExternalPlayer(
+                                        launchExternalPlayer(
                                             fromStart = false,
                                             resumeOverrideMs =
                                                 pickResumeMs
                                         )
                                     } else {
-                                        c.playerNote = null // no premature Playing toast; first frame confirms
-                                        if (c.firstFrameRendered) {
+                                        playerNote = null // no premature Playing toast; first frame confirms
+                                        if (firstFrameRendered) {
                                             // Re-attached in
                                             // place on the
                                             // playing link:
                                             // already playing,
                                             // say so now.
-                                            c.manualPickLabel = ""
-                                            c.manualPickUrl = ""
-                                            c.pickOutcome =
+                                            manualPickLabel = ""
+                                            manualPickUrl = ""
+                                            pickOutcome =
                                                 "Playing " +
                                                     row.name
                                         } else {
-                                            c.manualPickLabel =
+                                            manualPickLabel =
                                                 row.name
-                                            c.manualPickUrl =
+                                            manualPickUrl =
                                                 link.url
-                                            c.pickOutcome =
+                                            pickOutcome =
                                                 "Loading " +
                                                     row.name +
                                                     "\u2026"
@@ -12074,7 +15976,7 @@ internal fun PlayerContent(c: PlayerController) {
                     throw e
                 } catch (t: Throwable) {
                     if (pickGeneration ==
-                        c.sourceGeneration
+                        sourceGeneration
                     ) {
                         // Plain words from the throw
                         // itself; the detail is in
@@ -12094,18 +15996,18 @@ internal fun PlayerContent(c: PlayerController) {
                     // owns the row now — a switch/retry
                     // superseding this pick must not
                     // strand the busy row forever.
-                    if (c.pendingPickJob === thisPickJob) {
-                        c.pendingPickJob = null
-                        c.pendingPickIdentity = null
-                        if (c.pendingPickBusy == slotId) {
-                            c.pendingPickBusy = null
+                    if (pendingPickJob === thisPickJob) {
+                        pendingPickJob = null
+                        pendingPickIdentity = null
+                        if (pendingPickBusy == slotId) {
+                            pendingPickBusy = null
                         }
                     }
                     if (pickGeneration ==
-                        c.sourceGeneration
+                        sourceGeneration
                     ) {
-                        c.pendingServerRows =
-                            c.unionPendingRows(
+                        pendingServerRows =
+                            unionPendingRows(
                                 sid, epUrl,
                                 ExtensionBridge
                                     .pendingServerRows(
@@ -12114,7 +16016,7 @@ internal fun PlayerContent(c: PlayerController) {
                             )
                     }
                     // A failed tap re-arms the auto
-                    // fill it cancelled:
+                    // fill it cancelled (gate P1-4):
                     // details keep filling behind the
                     // still-playing stream, already-
                     // failed servers excluded. A 429
@@ -12124,25 +16026,25 @@ internal fun PlayerContent(c: PlayerController) {
                     // neither — the newer road owns it.
                     if (!played &&
                         pickGeneration ==
-                        c.sourceGeneration
+                        sourceGeneration
                     ) {
                         if (pickRateLimited) {
-                            c.detailsStoppedKey =
+                            detailsStoppedKey =
                                 "$sid|$epUrl"
                         } else {
-                            c.rearmDetailsAutoFill()
+                            rearmDetailsAutoFill()
                         }
                     }
                 }
             }
         }
-        // : settings / sources / episodes panels are their
+        // 1.22.6: settings / sources / episodes panels are their
         // OWN layer on BOTH faces, outside the chrome. Before,
         // the phone panel composed only inside chromeMounted, so
         // a chrome auto-hide could unmount an open panel (and the
         // source switcher) mid-choice. One panel call, one wiring
         // — phone and TV can never drift apart.
-        if (c.panelMounted) {
+        if (panelMounted) {
             Box(
                 modifier = Modifier.graphicsLayer {
                     // Anchored sheet, calm motion: On
@@ -12155,50 +16057,50 @@ internal fun PlayerContent(c: PlayerController) {
                         com.xanyme.app.ui.theme.XMotion.mode
                     ) {
                         com.xanyme.app.ui.theme.MotionMode.On ->
-                            (if (c.isTv) 12.dp else 24.dp)
-                                .toPx() * (1f - c.panelProgress)
+                            (if (isTv) 12.dp else 24.dp)
+                                .toPx() * (1f - panelProgress)
                         com.xanyme.app.ui.theme.MotionMode
                             .Reduced ->
-                            6.dp.toPx() * (1f - c.panelProgress)
+                            6.dp.toPx() * (1f - panelProgress)
                         com.xanyme.app.ui.theme.MotionMode.Off ->
                             0f
                     }
                     alpha = 1f
                 }
             ) {
-                val qualityRowIdx = remember(c.videos, c.qualityTypes, c.currentIndex) {
+                val qualityRowIdx = remember(videos, qualityTypes, currentIndex) {
                     qualityRowIndices(
-                        c.videos, c.qualityTypes, c.currentIndex
+                        videos, qualityTypes, currentIndex
                     )
                 }
                 val memoQualityRows = remember(
                     qualityRowIdx,
-                    c.videos,
-                    c.qualityTypes,
-                    c.currentIndex,
-                    c.subtitleProofMemory,
-                    c.activeSourceName,
-                    c.playbackIntent,
-                    c.prefSubLang,
-                    c.tracksReady,
-                    c.tracks
+                    videos,
+                    qualityTypes,
+                    currentIndex,
+                    subtitleProofMemory,
+                    activeSourceName,
+                    playbackIntent,
+                    prefSubLang,
+                    tracksReady,
+                    tracks
                 ) {
                     qualityRowIdx.map { idx ->
                         val rowTypeForRow =
-                            c.qualityTypes.getOrNull(idx)
-                                ?: effectiveSubType(c.videos[idx])
+                            qualityTypes.getOrNull(idx)
+                                ?: effectiveSubType(videos[idx])
                         // Bandwidth-only master row: height
                         // was never stated (pin identity is
                         // negative kbps) — label by bitrate,
                         // resolution unstated, never "-2500p"
                         // or an invented height.
                         val bandwidthOnly =
-                            c.videos[idx].hasMasterPin &&
-                                (c.videos[idx]
+                            videos[idx].hasMasterPin &&
+                                (videos[idx]
                                     .masterPinHeight ?: 0) < 0
                         val bandwidthLabel =
                             plainBitrateLabel(
-                                c.videos[idx].bitrate
+                                videos[idx].bitrate
                             )
                         // One clean server name for label,
                         // server and grouping base alike:
@@ -12212,7 +16114,7 @@ internal fun PlayerContent(c: PlayerController) {
                         // row of identical "Server"s.
                         val cleanServerName =
                             videoLinkServerDisplayName(
-                                c.videos[idx], rowTypeForRow
+                                videos[idx], rowTypeForRow
                             ).trim()
                                 .trimEnd('-', '·', ' ')
                                 .ifBlank { "Server" }
@@ -12225,30 +16127,30 @@ internal fun PlayerContent(c: PlayerController) {
                                     ).joinToString(" · ")
                                 } else {
                                     videoLinkRowLabel(
-                                        c.videos[idx], rowTypeForRow
+                                        videos[idx], rowTypeForRow
                                     )
                                 },
                                 group = qualityGroupLabel(
-                                    c.videos[idx], rowTypeForRow
+                                    videos[idx], rowTypeForRow
                                 ),
                                 server = cleanServerName,
                                 language = qualityRowLanguage(
-                                    c.videos[idx], rowTypeForRow
+                                    videos[idx], rowTypeForRow
                                 ),
                                 resolution = if (bandwidthOnly) {
                                     null
                                 } else {
                                     videoLinkResolution(
-                                        c.videos[idx]
+                                        videos[idx]
                                     )
                                 },
                                 linkIndex = idx,
-                                slotId = c.videos[idx].hoster.slotId,
+                                slotId = videos[idx].hoster.slotId,
                                 stableKey = qualityRowStableKey(
-                                    c.videos[idx], rowTypeForRow
+                                    videos[idx], rowTypeForRow
                                 ) + if (bandwidthOnly) {
                                     "|bw:" +
-                                        (c.videos[idx].bitrate ?: 0)
+                                        (videos[idx].bitrate ?: 0)
                                 } else {
                                     ""
                                 },
@@ -12257,7 +16159,7 @@ internal fun PlayerContent(c: PlayerController) {
                                         cleanServerName
                                     val rowLanguage =
                                         qualityRowLanguage(
-                                            c.videos[idx],
+                                            videos[idx],
                                             rowTypeForRow
                                         )
                                     if (rowLanguage.isBlank()) {
@@ -12269,8 +16171,8 @@ internal fun PlayerContent(c: PlayerController) {
                                     }
                                 },
                                 isMasterAuto =
-                                    c.videos[idx].hasMasterPin &&
-                                        c.videos[idx]
+                                    videos[idx].hasMasterPin &&
+                                        videos[idx]
                                             .masterPinHeight ==
                                         null,
                                 detail = run {
@@ -12278,36 +16180,36 @@ internal fun PlayerContent(c: PlayerController) {
                                     // own embedded tracks reported (row
                                     // 128 evidence); other rows state only
                                     // what the source stated for them, plus
-                                    // proved/dead check memory — stated is
+                                    // proved/dead proof memory — stated is
                                     // never dressed up as working.
-                                    val isCurrent = idx == c.currentIndex
-                                    val rowType = c.qualityTypes.getOrNull(idx)
-                                        ?: effectiveSubType(c.videos[idx])
+                                    val isCurrent = idx == currentIndex
+                                    val rowType = qualityTypes.getOrNull(idx)
+                                        ?: effectiveSubType(videos[idx])
                                     val proofState = subtitleProofStateForLink(
-                                        c.subtitleProofMemory,
-                                        c.activeSourceName,
-                                        c.videos[idx], rowType,
-                                        c.playbackIntent?.subtitleLang
+                                        subtitleProofMemory,
+                                        activeSourceName,
+                                        videos[idx], rowType,
+                                        playbackIntent?.subtitleLang
                                             ?.takeIf { it.isNotBlank() }
-                                            ?: c.prefSubLang.ifBlank {
-                                                c.videos[idx]
+                                            ?: prefSubLang.ifBlank {
+                                                videos[idx]
                                                     .subtitleUrls
                                                     .firstOrNull()
                                                     ?.first ?: ""
                                             }
                                     )
                                     val detail = videoLinkDetail(
-                                        c.videos[idx],
+                                        videos[idx],
                                         rowType,
                                         embeddedSubtitleLangs = if (isCurrent) {
-                                            playerTextTracks(c.tracks).mapNotNull {
+                                            playerTextTracks(tracks).mapNotNull {
                                                 it.languageName
                                             }
                                         } else {
                                             emptyList()
                                         },
                                         embeddedAudioLangs = if (isCurrent) {
-                                            c.tracks?.groups
+                                            tracks?.groups
                                                 ?.filter {
                                                     it.type == C.TRACK_TYPE_AUDIO
                                                 }
@@ -12325,11 +16227,11 @@ internal fun PlayerContent(c: PlayerController) {
                                         subtitleProofState = proofState,
                                         knownNoSubtitles =
                                             rowType == "dub" &&
-                                            c.videos.any {
+                                            videos.any {
                                                 effectiveSubType(it) ==
                                                     "hard"
                                             } &&
-                                            c.videos.none {
+                                            videos.none {
                                                 it.subtitleUrls
                                                     .isNotEmpty() &&
                                                     it.borrowedSubtitlesFrom
@@ -12342,25 +16244,25 @@ internal fun PlayerContent(c: PlayerController) {
                                     )
                                     // Mark the show's saved manual choice
                                     // on its exact row.
-                                    val intent = c.playbackIntent
+                                    val intent = playbackIntent
                                     val isIntentRow = intent != null &&
                                         intent.type == rowType &&
                                         (intent.audioLang.isBlank() ||
                                             intent.audioLang == "orig" ||
                                             rowType != "dub" ||
                                             linkStatesLanguage(
-                                                c.videos[idx], rowType,
+                                                videos[idx], rowType,
                                                 intent.audioLang,
                                                 forAudio = true
                                             )) &&
                                         intent.server.equals(
                                             intentServerName(
-                                                c.videos[idx], rowType
+                                                videos[idx], rowType
                                             ),
                                             ignoreCase = true
                                         ) &&
                                         intent.resolution ==
-                                            videoLinkResolution(c.videos[idx])
+                                            videoLinkResolution(videos[idx])
                                     val plainDetail =
                                         if (isIntentRow) {
                                             "$detail · Your choice for this show"
@@ -12383,7 +16285,7 @@ internal fun PlayerContent(c: PlayerController) {
                 }
                 // Dropped servers, one row each: two
                 // servers can share one plain label, and
-                // distinct/associate-by-label collapsed
+                // distinct()/associate-by-label collapsed
                 // them into one row with one reason. A
                 // repeated label gains a stable suffix
                 // here, so every dropped server keeps
@@ -12391,7 +16293,7 @@ internal fun PlayerContent(c: PlayerController) {
                 val qualityDroppedPairs = run {
                     val seen = mutableMapOf<String, Int>()
                     val used = mutableSetOf<String>()
-                    c.currentDroppedHosters.map { dropped ->
+                    currentDroppedHosters.map { dropped ->
                         var n = (seen[dropped.label] ?: 0) + 1
                         var label = if (n == 1) {
                             dropped.label
@@ -12417,30 +16319,30 @@ internal fun PlayerContent(c: PlayerController) {
                     }
                 }
                 PlayerSettingsPanel(
-                    onActivity = { c.reportPanelActivity() },
-                    initialExpanded = c.settingsSection,
-                    onDoorChanged = { c.sheetDoor = it },
-                    isTv = c.isTv,
-                    episodeLabel = c.args.episodeLabel,
-                    currentAudioLabel = c.currentAudioLabel,
-                    currentSubLabel = c.currentSubLabel,
-                    // Auto = source default (user
+                    onActivity = { reportPanelActivity() },
+                    initialExpanded = settingsSection,
+                    onDoorChanged = { sheetDoor = it },
+                    isTv = isTv,
+                    episodeLabel = episodeLabel,
+                    currentAudioLabel = currentAudioLabel,
+                    currentSubLabel = currentSubLabel,
+                    // Auto = source default (owner
                     // correction): name the playing
                     // track, else say source default —
                     // never promise English.
-                    autoSubLabel = c.subtitleOptions
+                    autoSubLabel = subtitleOptions
                         .firstOrNull { it.selected }?.label
-                        ?.takeIf { c.subPref == "auto" }
+                        ?.takeIf { subPref == "auto" }
                         ?.let { "Playing $it" }
-                        ?: if (c.prefSubLang.isNotBlank()) {
-                            "${c.prefSubLang} first"
+                        ?: if (prefSubLang.isNotBlank()) {
+                            "$prefSubLang first"
                         } else {
                             "Source default"
                         },
-                    tracksReady = c.tracksReady,
-                    hasPrev = c.args.onPrev != null,
-                    onPrevEpisode = { c.settingsOpen = false; c.args.onPrev?.invoke() },
-                    // Quality sections:
+                    tracksReady = tracksReady,
+                    hasPrev = onPrev != null,
+                    onPrevEpisode = { settingsOpen = false; onPrev?.invoke() },
+                    // Quality sections (1.22.15, row 126):
                     // exact duplicates collapsed to one row
                     // (current link represents its set), row =
                     // server + resolution, type stated once
@@ -12452,22 +16354,22 @@ internal fun PlayerContent(c: PlayerController) {
                     // Intent type/server lead the Quality
                     // sections for this show; a show with no
                     // intent rides the global preference.
-                    qualityPreferredType = c.playbackIntent?.type
+                    qualityPreferredType = playbackIntent?.type
                         ?.takeIf { it.isNotEmpty() }
-                        ?: PlaybackSettings.preferredSubType(c.context),
+                        ?: PlaybackSettings.preferredSubType(context),
                     qualityPreferredServer =
-                        c.playbackIntent?.server ?: "",
+                        playbackIntent?.server ?: "",
                     // Remembered audio language leads its
                     // section ("orig" states no language);
                     // otherwise the viewer's preferred
                     // hoster language for the intent type,
                     // else the global preferred type.
                     qualityPreferredResolution =
-                        c.playbackIntent?.resolution
+                        playbackIntent?.resolution
                             ?: PlaybackSettings
-                                .preferredQuality(c.context),
+                                .preferredQuality(context),
                     qualityPreferredLanguage =
-                        c.playbackIntent?.audioLang
+                        playbackIntent?.audioLang
                             ?.takeIf {
                                 it.isNotBlank() &&
                                     !it.equals(
@@ -12476,11 +16378,11 @@ internal fun PlayerContent(c: PlayerController) {
                                     )
                             }
                             ?: preferredHosterLanguage(
-                                c.context,
-                                c.playbackIntent?.type
+                                context,
+                                playbackIntent?.type
                                     ?.takeIf { it.isNotBlank() }
                                     ?: PlaybackSettings
-                                        .preferredSubType(c.context)
+                                        .preferredSubType(context)
                             ),
                     // Plain label + reason per dropped
                     // server (label/reason fall back to
@@ -12502,43 +16404,43 @@ internal fun PlayerContent(c: PlayerController) {
                     // Fresh Quality union per serving
                     // source + episode: a source switch
                     // never carries the old source's rows.
-                    qualityUnionKey = c.pendingIdentityKey
-                        ?: "${c.servingSourceId}|${c.servingEpisodeUrl}",
-                    qualityPendingRows = c.pendingServerRows,
-                    qualityPendingBusy = c.pendingPickBusy,
+                    qualityUnionKey = pendingIdentityKey
+                        ?: "$servingSourceId|$servingEpisodeUrl",
+                    qualityPendingRows = pendingServerRows,
+                    qualityPendingBusy = pendingPickBusy,
                     onPendingServer = { pickPendingServer(it) },
-                    loadAllRunning = c.loadAllRunning,
+                    loadAllRunning = loadAllRunning,
                     loadAllProgressLabel =
-                        c.loadAllProgressLabel,
-                    loadAllTick = c.loadAllTick,
+                        loadAllProgressLabel,
+                    loadAllTick = loadAllTick,
                     onLoadAllServers = {
-                        c.startLoadAllServers()
+                        startLoadAllServers()
                     },
                     onStopLoadAllServers = {
-                        c.stopLoadAllServers()
+                        stopLoadAllServers()
                     },
                     onQualityPick = {
                         // Details keep filling across a
-                        // quality pick; server
+                        // quality pick (1.23.30); server
                         // switch roads cancel + restart.
                     },
-                    pickOutcomeLabel = c.pickOutcome,
-                    onPickOutcome = { c.pickOutcome = it },
+                    pickOutcomeLabel = pickOutcome,
+                    onPickOutcome = { pickOutcome = it },
                     // No coerce fallback: -1 ticks
                     // nothing rather than a wrong row.
                     currentQuality = qualityRowIdx
-                        .indexOf(c.currentIndex),
+                        .indexOf(currentIndex),
                     onQuality = { idx ->
-                        if (idx !in c.videos.indices) {
+                        if (idx !in videos.indices) {
                             // Stale row: say so, never
-                            // a silent tap.
-                            c.pickOutcome =
+                            // a silent tap (1.23.30).
+                            pickOutcome =
                                 tapFailureOutcome(
                                     "That quality",
                                     "list changed"
                                 )
                         } else {
-                            val link = c.videos[idx]
+                            val link = videos[idx]
                             // Label = playback (fresh-review
                             // fix): Dub auto-picks its dub
                             // audio track, Soft/Hard returns
@@ -12547,19 +16449,19 @@ internal fun PlayerContent(c: PlayerController) {
                             // language win in onTracksChanged);
                             // unknown type preserves the dub
                             // by language name, never by slot.
-                            val dubLang = c.videos
-                                .getOrNull(c.currentIndex)
+                            val dubLang = videos
+                                .getOrNull(currentIndex)
                                 ?.audioUrls?.map { it.first }
-                                ?.elementAtOrNull(c.audioPick)
+                                ?.elementAtOrNull(audioPick)
                             val pickedType =
-                                c.qualityTypes.getOrNull(idx)
-                                    ?: c.effectiveTypeForLink(link)
-                            if (idx == c.currentIndex) {
+                                qualityTypes.getOrNull(idx)
+                                    ?: effectiveTypeForLink(link)
+                            if (idx == currentIndex) {
                                 // Tapping the playing row is
                                 // still a manual choice: save
                                 // it as this show's intent
                                 // without re-preparing.
-                                c.recordManualQualityIntent(
+                                recordManualQualityIntent(
                                     link, pickedType
                                 )
                                 // Master+pin row tapped
@@ -12570,11 +16472,11 @@ internal fun PlayerContent(c: PlayerController) {
                                     if ((link.masterPinHeight
                                             ?: 0) < 0
                                     ) {
-                                        c.selectVariantByBitrate(
+                                        selectVariantByBitrate(
                                             link.bitrate
                                         )
                                     } else {
-                                        c.selectVariant(
+                                        selectVariant(
                                             link.masterPinHeight
                                                 ?: 0,
                                             link.bitrate ?: 0,
@@ -12582,14 +16484,14 @@ internal fun PlayerContent(c: PlayerController) {
                                         )
                                     }
                                 }
-                                c.playerNote = "Saved for this show"
-                                c.pickOutcome = "Playing " +
+                                playerNote = "Saved for this show"
+                                pickOutcome = "Playing " +
                                     videoLinkServerName(link)
                                         .ifBlank {
                                             link.quality
                                         }
                             } else if (
-                                c.pickQualityVariantIfKept(idx)
+                                pickQualityVariantIfKept(idx)
                             ) {
                                 // Kept variant resolving
                                 // on this tap only;
@@ -12598,7 +16500,7 @@ internal fun PlayerContent(c: PlayerController) {
                             // Direct pick supersedes any
                             // variant resolve still in
                             // flight (generation guard).
-                            c.statedVariantGeneration++
+                            statedVariantGeneration++
                             val pickLabel = listOf(
                                 videoLinkServerName(link),
                                 videoLinkResolution(link)
@@ -12607,22 +16509,22 @@ internal fun PlayerContent(c: PlayerController) {
                             ).filter { it.isNotBlank() }
                                 .distinct()
                                 .joinToString(" ")
-                            c.manualPickLabel = pickLabel
-                            c.manualPickUrl = link.url
-                            c.pickOutcome =
+                            manualPickLabel = pickLabel
+                            manualPickUrl = link.url
+                            pickOutcome =
                                 "Loading $pickLabel\u2026"
-                            c.currentIndex = idx
-                            c.applyServerAudioIntent(
+                            currentIndex = idx
+                            applyServerAudioIntent(
                                 link, dubLang,
                                 explicitPick = true
                             )
                             // The manual pick becomes this
                             // show's playback intent AFTER
-                            // it actually plays (
+                            // it actually plays (1.23.18,
                             // first frame) — failover never
                             // writes it, a failed pick is
                             // never remembered.
-                            c.queueManualQualityIntent(
+                            queueManualQualityIntent(
                                 link, pickedType
                             )
                             // Sub/dub often rides as separate
@@ -12630,28 +16532,28 @@ internal fun PlayerContent(c: PlayerController) {
                             // audio — player's position +
                             // playWhenReady, never the ticker's
                             // isPlaying (false while buffering).
-                            c.prepare(
+                            prepare(
                                 link,
                                 // Carried place wins while
                                 // the previous change is
                                 // still buffering toward it
-                                // (same truth as
+                                // (1.22.41, same truth as
                                 // the external handoff).
                                 maxOf(
-                                    c.exoPlayer.currentPosition
+                                    exoPlayer.currentPosition
                                         .coerceAtLeast(0L),
-                                    if (c.pendingSeekMs >
-                                        c.exoPlayer.currentPosition +
+                                    if (pendingSeekMs >
+                                        exoPlayer.currentPosition +
                                         2_000L
                                     ) {
-                                        c.pendingSeekMs
+                                        pendingSeekMs
                                     } else {
                                         0L
                                     }
                                 ),
-                                c.exoPlayer.playWhenReady
+                                exoPlayer.playWhenReady
                             )
-                            // Master+pin pick:
+                            // Master+pin pick (1.23.22):
                             // remember + apply the pin
                             // height through the same
                             // variant road (Auto clears
@@ -12663,11 +16565,11 @@ internal fun PlayerContent(c: PlayerController) {
                                 if ((link.masterPinHeight
                                         ?: 0) < 0
                                 ) {
-                                    c.selectVariantByBitrate(
+                                    selectVariantByBitrate(
                                         link.bitrate
                                     )
                                 } else {
-                                    c.selectVariant(
+                                    selectVariant(
                                         link.masterPinHeight ?: 0,
                                         link.bitrate ?: 0,
                                         persist = false
@@ -12677,33 +16579,33 @@ internal fun PlayerContent(c: PlayerController) {
                             }
                         }
                     },
-                    variantOptions = c.variantOptions,
-                    variantManualHeight = c.effectiveVariantHeight,
+                    variantOptions = variantOptions,
+                    variantManualHeight = effectiveVariantHeight,
                     onVariant = { h, br ->
                         if (h <= 0 && br > 0) {
-                            c.selectVariantByBitrate(br)
+                            selectVariantByBitrate(br)
                         } else {
-                            c.selectVariant(h, br)
+                            selectVariant(h, br)
                         }
                     },
                     // Stated qualities of every
-                    // details-filled server,
+                    // details-filled server (1.23.30),
                     // refreshed on fill progress ticks;
                     // tap resolves that variant.
                     statedVariantsBySlot = remember(
-                        c.loadAllTick, c.pendingServerRows,
-                        c.servingSourceId,
-                        c.servingEpisodeUrl
+                        loadAllTick, pendingServerRows,
+                        servingSourceId,
+                        servingEpisodeUrl
                     ) {
-                        if (c.servingSourceId == 0L ||
-                            c.servingEpisodeUrl.isBlank()
+                        if (servingSourceId == 0L ||
+                            servingEpisodeUrl.isBlank()
                         ) {
                             emptyMap()
                         } else {
                             ExtensionBridge
                                 .statedVariantsBySlot(
-                                    c.servingSourceId,
-                                    c.servingEpisodeUrl
+                                    servingSourceId,
+                                    servingEpisodeUrl
                                 ).mapValues { (_, list) ->
                                     list.map { variant ->
                                         ServerVariantQuality(
@@ -12743,7 +16645,7 @@ internal fun PlayerContent(c: PlayerController) {
                                                 .title,
                                             // Bandwidth-only
                                             // stated variant
-                                            // : kept
+                                            // (gate P2): kept
                                             // by bitrate.
                                             bitrate = variant
                                                 .bitrate ?: 0,
@@ -12772,7 +16674,7 @@ internal fun PlayerContent(c: PlayerController) {
                                         )
                                     }
                                     // Show all it gives
-                                    // : title-only
+                                    // (1.23.32): title-only
                                     // stated variants show
                                     // too, never filtered.
                                 }
@@ -12780,20 +16682,20 @@ internal fun PlayerContent(c: PlayerController) {
                     },
                     onStatedVariant = {
                         slotId, height, title, bitrate ->
-                        c.pickStatedVariant(
+                        pickStatedVariant(
                             slotId, height, title,
                             bitrate
                         )
                     },
-                    audioOptions = c.audioOptions,
-                    onAudio = { c.selectAudio(it) },
+                    audioOptions = audioOptions,
+                    onAudio = { selectAudio(it) },
                     // Every real track shows, hard
                     // servers included (show-fully);
                     // the note still says subs are
                     // built in when none exist.
-                    subtitleOptions = c.subtitleOptions,
+                    subtitleOptions = subtitleOptions,
                     // Server identity for the empty-subtitle
-                    // note: the
+                    // note (1.22.16; reviewer P1): the
                     // effective type — the one truth the
                     // player note and Diagnostics read — so
                     // a Dub server with no tracks is never
@@ -12804,79 +16706,79 @@ internal fun PlayerContent(c: PlayerController) {
                     // keep their token and the same files
                     // input.
                     hardSubbed =
-                        c.currentEffectiveType == "hard",
-                    currentSubType = if (c.args.localMode) {
+                        currentEffectiveType == "hard",
+                    currentSubType = if (localMode) {
                         "local"
                     } else {
-                        c.currentEffectiveType
+                        currentEffectiveType
                     },
                     hasSubtitleFiles =
-                        c.currentLink?.subtitleUrls
+                        currentLink?.subtitleUrls
                             ?.isNotEmpty() == true,
                     borrowedSubtitlesFrom =
-                        c.currentLink?.borrowedSubtitlesFrom
+                        currentLink?.borrowedSubtitlesFrom
                             ?: "",
                     // Best loaded donor by name for
-                    // the no-subtitle note,
+                    // the no-subtitle note (1.23.27),
                     // loaded set only — computed only
                     // when the note can show.
                     subtitleDonorLabel =
-                        if (c.subtitleOptions.isEmpty() &&
-                            c.tracksReady
+                        if (subtitleOptions.isEmpty() &&
+                            tracksReady
                         ) {
-                            c.currentLink?.let { link ->
+                            currentLink?.let { link ->
                                 subtitleDonorChoices(
-                                    c.videos, link,
-                                    c.prefSubLang
+                                    videos, link,
+                                    prefSubLang
                                 ).firstOrNull()?.second
                             } ?: ""
                         } else {
                             ""
                         },
-                    pendingSubtitleDonor = c.currentLink?.let { link ->
-                        rankedPendingSubtitleDonors(c.pendingServerRows, link)
+                    pendingSubtitleDonor = currentLink?.let { link ->
+                        rankedPendingSubtitleDonors(pendingServerRows, link)
                             .firstOrNull()?.name
                     } ?: "",
-                    donorNoFilesNote = c.donorNoFilesMessage ?: "",
+                    donorNoFilesNote = donorNoFilesMessage ?: "",
                     onLoadSubtitlesFromDonor = {
-                        c.currentLink?.let { link ->
-                            rankedPendingSubtitleDonors(c.pendingServerRows, link)
+                        currentLink?.let { link ->
+                            rankedPendingSubtitleDonors(pendingServerRows, link)
                                 .firstOrNull()?.let { donor ->
-                                    c.loadSubtitleDonor(donor.slotId, donor.name)
+                                    loadSubtitleDonor(donor.slotId, donor.name)
                                 }
                         }
                     },
                     onLoadSubtitlesFromAnotherServer = {
-                        c.currentLink?.let { link ->
-                            rankedPendingSubtitleDonors(c.pendingServerRows, link)
+                        currentLink?.let { link ->
+                            rankedPendingSubtitleDonors(pendingServerRows, link)
                                 .firstOrNull()?.let { donor ->
-                                    c.loadSubtitleDonor(donor.slotId, donor.name)
+                                    loadSubtitleDonor(donor.slotId, donor.name)
                                 }
                         }
                     },
                     onLoadSubtitlesFromServer = { donor ->
-                        c.loadSubtitleDonor(donor.slotId, donor.name)
+                        loadSubtitleDonor(donor.slotId, donor.name)
                     },
                     onSwitchServerForSubtitles = {
-                        c.settingsSection = "quality"
+                        settingsSection = "quality"
                     },
-                    streamInfoSummary = c.streamInfoSummary,
-                    unsupportedAudioNote = c.unsupportedAudioNote,
-                    unsupportedSubtitleNote = c.unsupportedSubtitleNote,
-                    statsHud = c.statsHud,
+                    streamInfoSummary = streamInfoSummary,
+                    unsupportedAudioNote = unsupportedAudioNote,
+                    unsupportedSubtitleNote = unsupportedSubtitleNote,
+                    statsHud = statsHud,
                     onStatsHud = { enabled ->
-                        c.statsHud = enabled
+                        statsHud = enabled
                         if (enabled) {
-                            c.droppedFramesCount = 0
+                            droppedFramesCount = 0
                         }
-                        c.prefs.edit().putBoolean(PlayerPrefs.KEY_STATS_HUD, enabled).apply()
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_STATS_HUD, enabled).apply()
                     },
-                    subtitleMode = c.subPref,
-                    onSubtitleMode = { c.selectSubtitleMode(it) },
-                    secondarySubtitleLabel = c.secondarySubLabel,
+                    subtitleMode = subPref,
+                    onSubtitleMode = { selectSubtitleMode(it) },
+                    secondarySubtitleLabel = secondarySubLabel,
                     onCycleSecondarySubtitle = {
-                        val langs = c.videos
-                            .getOrNull(c.currentIndex)
+                        val langs = videos
+                            .getOrNull(currentIndex)
                             ?.subtitleUrls.orEmpty()
                             .map { it.first }
                             .distinctBy { it.lowercase() }
@@ -12884,145 +16786,145 @@ internal fun PlayerContent(c: PlayerController) {
                         val next = choices[
                             (choices.indexOfFirst {
                                 it.equals(
-                                    c.secondarySubLabel,
+                                    secondarySubLabel,
                                     ignoreCase = true
                                 )
                             } + 1).mod(choices.size)
                         ]
-                        c.secondarySubLabel = next
-                        c.prefs.edit().putString(
+                        secondarySubLabel = next
+                        prefs.edit().putString(
                             "secondary_sub_" +
-                                (c.args.mediaId ?: 0), next
+                                (mediaId ?: 0), next
                         ).apply()
                     },
-                    onSubtitle = { c.selectSubtitle(it) },
-                    subSize = c.subSize,
+                    onSubtitle = { selectSubtitle(it) },
+                    subSize = subSize,
                     onSubSize = {
-                        c.subSize = it
-                        c.prefs.edit().putInt(PlayerPrefs.KEY_SUB_SIZE, it).apply()
+                        subSize = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SUB_SIZE, it).apply()
                     },
-                    subPos = c.subPos,
+                    subPos = subPos,
                     onSubPos = {
-                        c.subPos = it
-                        c.prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
+                        subPos = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SUB_POSITION, it).apply()
                     },
-                    speed = c.speed,
-                    onSpeed = { s -> c.setSpeedChoice(s) },
-                    resizePref = c.resizePref,
+                    speed = speed,
+                    onSpeed = { s -> setSpeedChoice(s) },
+                    resizePref = resizePref,
                     onResize = {
-                        c.resizePref = it
-                        c.prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
+                        resizePref = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_RESIZE, it).apply()
                     },
-                    onDismiss = { c.closePanelToControls() },
-                    exiting = !c.settingsOpen,
+                    onDismiss = { closePanelToControls() },
+                    exiting = !settingsOpen,
                     sourceName = if (
-                        c.activeSourceKeyState == "auto" &&
-                        !c.activeSourceName.isNullOrBlank()
+                        activeSourceKeyState == "auto" &&
+                        !activeSourceName.isNullOrBlank()
                     ) {
-                        "Auto · ${c.activeSourceName}"
+                        "Auto · $activeSourceName"
                     } else {
-                        c.activeSourceName
+                        activeSourceName
                     },
-                    canSwitchSource = c.args.switchLoader != null && c.args.sourceOptions.isNotEmpty(),
+                    canSwitchSource = switchLoader != null && sourceOptions.isNotEmpty(),
                     onSwitchSource = {
-                        c.settingsOpen = false
-                        c.sourcesOpen = true
+                        settingsOpen = false
+                        sourcesOpen = true
                     },
                     // One 0-200% volume, two legs: the
                     // panel percent control calls
                     // onVolume(player leg) then
                     // onBoost(gain leg) for one pick.
-                    volumeLevel = c.volumeLevel,
+                    volumeLevel = volumeLevel,
                     onVolume = {
-                        c.applyVolumeLegs(it, c.boostMb, true)
+                        applyVolumeLegs(it, boostMb, true)
                     },
                     onVolumePercent = { picked ->
-                        c.applyUnifiedVolume(picked / 100f, true)
+                        applyUnifiedVolume(picked / 100f, true)
                     },
-                    skipAmountSec = c.skipAmountSec,
+                    skipAmountSec = skipAmountSec,
                     onSkipAmount = {
-                        c.skipAmountSec = it
-                        c.prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
+                        skipAmountSec = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_SKIP_AMOUNT_SEC, it).apply()
                     },
-                    sleepSelection = c.sleepSelection,
-                    onSleep = { c.applySleep(it) },
-                    autoSkipOp = c.prefAutoSkipOp,
+                    sleepSelection = sleepSelection,
+                    onSleep = { applySleep(it) },
+                    autoSkipOp = prefAutoSkipOp,
                     onAutoSkipOp = {
-                        c.prefAutoSkipOp = it
-                        c.prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, it).apply()
+                        prefAutoSkipOp = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_OP, it).apply()
                         // Turning a segment on while the
                         // mode is Button would look dead:
                         // it selects Auto once (the shipped
                         // auto behaviour) in the same tap.
-                        if (it && c.prefSkipMode ==
+                        if (it && prefSkipMode ==
                             PlayerPrefs.SKIP_MODE_BUTTON
                         ) {
-                            c.prefSkipMode =
+                            prefSkipMode =
                                 PlayerPrefs.SKIP_MODE_AUTO_ONCE
-                            c.prefs.edit().putString(
+                            prefs.edit().putString(
                                 PlayerPrefs.KEY_SKIP_MODE,
                                 PlayerPrefs.SKIP_MODE_AUTO_ONCE
                             ).apply()
                         }
                     },
-                    autoSkipEd = c.prefAutoSkipEd,
+                    autoSkipEd = prefAutoSkipEd,
                     onAutoSkipEd = {
-                        c.prefAutoSkipEd = it
-                        c.prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, it).apply()
-                        if (it && c.prefSkipMode ==
+                        prefAutoSkipEd = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTO_SKIP_ED, it).apply()
+                        if (it && prefSkipMode ==
                             PlayerPrefs.SKIP_MODE_BUTTON
                         ) {
-                            c.prefSkipMode =
+                            prefSkipMode =
                                 PlayerPrefs.SKIP_MODE_AUTO_ONCE
-                            c.prefs.edit().putString(
+                            prefs.edit().putString(
                                 PlayerPrefs.KEY_SKIP_MODE,
                                 PlayerPrefs.SKIP_MODE_AUTO_ONCE
                             ).apply()
                         }
                     },
-                    skipMode = c.prefSkipMode,
+                    skipMode = prefSkipMode,
                     onSkipMode = {
-                        c.prefSkipMode = it
-                        c.prefs.edit().putString(
+                        prefSkipMode = it
+                        prefs.edit().putString(
                             PlayerPrefs.KEY_SKIP_MODE, it
                         ).apply()
                     },
-                    timeDisplay = c.timeDisplay,
+                    timeDisplay = timeDisplay,
                     onTimeDisplay = {
-                        c.timeDisplay = it
-                        c.prefs.edit().putString(
+                        timeDisplay = it
+                        prefs.edit().putString(
                             PlayerPrefs.KEY_TIME_DISPLAY, it
                         ).apply()
                     },
-                    onPictureInPicture = c.pipAction,
-                    autoplayNext = c.prefAutoplayNext,
+                    onPictureInPicture = pipAction,
+                    autoplayNext = prefAutoplayNext,
                     onAutoplayNext = {
-                        c.prefAutoplayNext = it
-                        c.prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
+                        prefAutoplayNext = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_AUTOPLAY_NEXT, it).apply()
                     },
-                    subPreset = c.subPresetValue,
+                    subPreset = subPresetValue,
                     onSubColor = { name ->
                         com.xanyme.app.ui.theme.AppearanceStore
-                            .setSubtitleColorName(c.context, name)
+                            .setSubtitleColorName(context, name)
                     },
                     onSubPreset = { v ->
                         com.xanyme.app.ui.theme.AppearanceStore
-                            .setSubtitlePreset(c.context, v)
+                            .setSubtitlePreset(context, v)
                     },
-                    playerBackground = c.playerBgValue,
+                    playerBackground = playerBgValue,
                     onPlayerBackground = { v ->
                         com.xanyme.app.ui.theme.AppearanceStore
-                            .setPlayerBackground(c.context, v)
+                            .setPlayerBackground(context, v)
                     },
-                    subDelayMs = c.subDelayMs,
+                    subDelayMs = subDelayMs,
                     onSubDelay = { picked ->
                         val clamped = PlayerPrefs
                             .clampSubtitleOffsetMs(picked)
                         val previousOffsetMs =
-                            c.subOffsetAppliedMs
-                        c.subDelayMs = clamped
+                            subOffsetAppliedMs
+                        subDelayMs = clamped
                         // Manual offset re-prepare
-                        // : cues already parsed
+                        // (1.23.37): cues already parsed
                         // keep the old shift, so rebuild
                         // the SAME link at the same place
                         // once the taps settle (debounced,
@@ -13038,22 +16940,22 @@ internal fun PlayerContent(c: PlayerController) {
                         // Earlier-road file cues already
                         // re-lookup live, but the rebuild
                         // also re-shifts embedded text.
-                        val offsetLink = c.currentLink
+                        val offsetLink = currentLink
                         val offsetLinkUrl =
                             offsetLink?.url ?: ""
                         val offsetHasText =
                             offsetLink != null &&
-                                c.firstFrameRendered &&
-                                !c.externalParked &&
-                                c.subPref != "off" &&
-                                !c.subtitleIntentOff() &&
+                                firstFrameRendered &&
+                                !externalParked &&
+                                subPref != "off" &&
+                                !subtitleIntentOff() &&
                                 (offsetLink.subtitleUrls
                                     .isNotEmpty() ||
-                                    c.tracks?.groups?.any {
+                                    tracks?.groups?.any {
                                         it.type ==
                                             C.TRACK_TYPE_TEXT
                                     } == true)
-                        c.subOffsetReprepareJob?.cancel()
+                        subOffsetReprepareJob?.cancel()
                         if (offsetLink != null &&
                             subOffsetReprepareDue(
                                 previousOffsetMs, clamped,
@@ -13062,16 +16964,16 @@ internal fun PlayerContent(c: PlayerController) {
                                 offsetHasText
                             )
                         ) {
-                            c.subOffsetReprepareJob =
-                                c.scope.launch {
+                            subOffsetReprepareJob =
+                                scope.launch {
                                     delay(600L)
                                     val stillCurrent =
-                                        c.videos.getOrNull(
-                                            c.currentIndex
+                                        videos.getOrNull(
+                                            currentIndex
                                         )
-                                    if (c.subDelayMs ==
+                                    if (subDelayMs ==
                                         clamped &&
-                                        c.subOffsetAppliedMs !=
+                                        subOffsetAppliedMs !=
                                         clamped &&
                                         subOffsetReprepareDue(
                                             previousOffsetMs,
@@ -13082,14 +16984,14 @@ internal fun PlayerContent(c: PlayerController) {
                                             offsetHasText
                                         )
                                     ) {
-                                        c.prepare(
+                                        prepare(
                                             stillCurrent!!,
-                                            c.exoPlayer
+                                            exoPlayer
                                                 .currentPosition
                                                 .coerceAtLeast(
                                                     0L
                                                 ),
-                                            c.exoPlayer
+                                            exoPlayer
                                                 .playWhenReady,
                                             reattachSubtitles =
                                                 true
@@ -13108,7 +17010,7 @@ internal fun PlayerContent(c: PlayerController) {
                                     offsetLinkUrl
                                 )
                         ) {
-                            c.playerNote = "Subtitle " +
+                            playerNote = "Subtitle " +
                                 "timing saved — this " +
                                 "server's link can't " +
                                 "be reopened safely, " +
@@ -13122,10 +17024,10 @@ internal fun PlayerContent(c: PlayerController) {
                         // fetch road says it too when a
                         // file yields no cues).
                         if (clamped < 0 &&
-                            c.earlierFileEntry == null &&
-                            c.tracksReady
+                            earlierFileEntry == null &&
+                            tracksReady
                         ) {
-                            c.playerNote = "Earlier " +
+                            playerNote = "Earlier " +
                                 "timing needs a " +
                                 "subtitle file on " +
                                 "this server — " +
@@ -13134,28 +17036,28 @@ internal fun PlayerContent(c: PlayerController) {
                         }
                         // Remembered per series AND per
                         // donor only when the remember
-                        // row is on (Patch F3, ):
+                        // row is on (Patch F3, 1.23.27):
                         // borrowed files write their
                         // donor key, own files the
                         // series key (subOffsetDonorKey
                         // falls back to it).
-                        if (c.subDelayRemember) {
+                        if (subDelayRemember) {
                             PlayerPrefs.subOffsetDonorKey(
-                                c.args.mediaId,
-                                c.currentLink
+                                mediaId,
+                                currentLink
                                     ?.borrowedSubtitlesFrom
                                     ?: ""
                             )?.let { key ->
-                                c.prefs.edit()
+                                prefs.edit()
                                     .putInt(key, clamped)
                                     .apply()
                             }
                         }
                     },
-                    subDelayRemember = c.subDelayRemember,
+                    subDelayRemember = subDelayRemember,
                     onSubDelayRemember = { remember ->
-                        c.subDelayRemember = remember
-                        val editor = c.prefs.edit().putBoolean(
+                        subDelayRemember = remember
+                        val editor = prefs.edit().putBoolean(
                             PlayerPrefs
                                 .KEY_SUB_DELAY_REMEMBER_SERIES,
                             remember
@@ -13168,26 +17070,26 @@ internal fun PlayerContent(c: PlayerController) {
                         // is on-time on every server.
                         if (remember) {
                             PlayerPrefs.subOffsetDonorKey(
-                                c.args.mediaId,
-                                c.currentLink
+                                mediaId,
+                                currentLink
                                     ?.borrowedSubtitlesFrom
                                     ?: ""
                             )?.let { key ->
                                 editor.putInt(
-                                    key, c.subDelayMs
+                                    key, subDelayMs
                                 )
                             }
                         } else {
                             PlayerPrefs
-                                .subDelaySeriesKey(c.args.mediaId)
+                                .subDelaySeriesKey(mediaId)
                                 ?.let { editor.remove(it) }
-                            c.args.mediaId?.takeIf { it > 0 }
+                            mediaId?.takeIf { it > 0 }
                                 ?.let { id ->
                                     val prefix =
                                         "player_sub_" +
                                             "offset_ms_" +
                                             id + "_"
-                                    c.prefs.all.keys
+                                    prefs.all.keys
                                         .filter {
                                             it.startsWith(
                                                 prefix
@@ -13200,64 +17102,64 @@ internal fun PlayerContent(c: PlayerController) {
                         }
                         editor.apply()
                     },
-                    boostMb = c.boostMb,
+                    boostMb = boostMb,
                     onBoost = {
-                        c.applyVolumeLegs(c.volumeLevel, it, true)
+                        applyVolumeLegs(volumeLevel, it, true)
                     },
-                    brightness = c.brightness,
+                    brightness = brightness,
                     onBrightness = {
-                        c.brightness = it
-                        c.prefs.edit().putInt(PlayerPrefs.KEY_BRIGHTNESS, it).apply()
+                        brightness = it
+                        prefs.edit().putInt(PlayerPrefs.KEY_BRIGHTNESS, it).apply()
                     },
-                    decoderSoftware = c.decoderSoftware,
-                    onDecoder = { c.applyDecoder(it) },
-                    backgroundPlay = c.backgroundPlay,
+                    decoderSoftware = decoderSoftware,
+                    onDecoder = { applyDecoder(it) },
+                    backgroundPlay = backgroundPlay,
                     onBackgroundPlay = {
-                        c.backgroundPlay = it
-                        c.prefs.edit().putBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, it).apply()
+                        backgroundPlay = it
+                        prefs.edit().putBoolean(PlayerPrefs.KEY_BACKGROUND_PLAY, it).apply()
                     },
-                    swipeBrightness = c.swipeBrightness,
+                    swipeBrightness = swipeBrightness,
                     onSwipeBrightness = {
-                        c.swipeBrightness = it
-                        c.prefs.edit()
+                        swipeBrightness = it
+                        prefs.edit()
                             .putBoolean(
                                 PlayerPrefs.KEY_SWIPE_BRIGHTNESS,
                                 it
                             )
                             .apply()
                     },
-                    swipeVolume = c.swipeVolume,
+                    swipeVolume = swipeVolume,
                     onSwipeVolume = {
-                        c.swipeVolume = it
-                        c.prefs.edit()
+                        swipeVolume = it
+                        prefs.edit()
                             .putBoolean(
                                 PlayerPrefs.KEY_SWIPE_VOLUME, it
                             )
                             .apply()
                     },
-                    seekSwipe = c.seekSwipe,
+                    seekSwipe = seekSwipe,
                     onSeekSwipe = {
-                        c.seekSwipe = it
-                        c.prefs.edit()
+                        seekSwipe = it
+                        prefs.edit()
                             .putBoolean(
                                 PlayerPrefs.KEY_SEEK_SWIPE, it
                             )
                             .apply()
                     },
-                    onLockScreen = { c.lockScreen() },
-                    fullScreen = c.fullScreen,
-                    onToggleFullScreen = if (c.isTv) {
+                    onLockScreen = { lockScreen() },
+                    fullScreen = fullScreen,
+                    onToggleFullScreen = if (isTv) {
                         null
                     } else {
-                        { c.fullScreen = !c.fullScreen }
+                        { fullScreen = !fullScreen }
                     },
                     // Patch 5 sweep: a source-only show
                     // keeps the row; its tap says plainly
                     // to download from the show page
                     // (downloadThisEpisode's own note)
                     // instead of the row vanishing.
-                    onDownloadEpisode = if (!c.args.localMode) {
-                        { c.downloadThisEpisode() }
+                    onDownloadEpisode = if (!localMode) {
+                        { downloadThisEpisode() }
                     } else {
                         null
                     },
@@ -13267,31 +17169,31 @@ internal fun PlayerContent(c: PlayerController) {
                     // download answers with the plain
                     // cannot-open message instead of a
                     // missing row.
-                    onExternalPlayer = { c.openExternalPlayer() },
-                    onEpisodeList = if (c.args.episodeNumbers.isNotEmpty() && c.args.onSelectEpisode != null) {
+                    onExternalPlayer = { openExternalPlayer() },
+                    onEpisodeList = if (episodeNumbers.isNotEmpty() && onSelectEpisode != null) {
                         {
-                            c.settingsOpen = false
-                            c.episodesOpen = true
+                            settingsOpen = false
+                            episodesOpen = true
                         }
                     } else {
                         null
                     },
                     onRestartEpisode = {
-                        c.settingsOpen = false
-                        c.exoPlayer.seekTo(0L)
-                        c.exoPlayer.playWhenReady = true
-                        c.playerNote = "Restarted from beginning"
+                        settingsOpen = false
+                        exoPlayer.seekTo(0L)
+                        exoPlayer.playWhenReady = true
+                        playerNote = "Restarted from beginning"
                     },
                     onOpenDiagnostics = {
-                        c.settingsOpen = false
-                        c.args.onOpenDiagnostics()
+                        settingsOpen = false
+                        onOpenDiagnostics()
                     },
                     onCopyLatestReport = {
                         // Scrubbed live snapshot: names,
                         // states, heights and track facts
                         // only — never URLs/tokens/cookies.
                         val audioGroups =
-                            c.exoPlayer.currentTracks.groups
+                            exoPlayer.currentTracks.groups
                                 .filter {
                                     it.type ==
                                         C.TRACK_TYPE_AUDIO
@@ -13318,32 +17220,32 @@ internal fun PlayerContent(c: PlayerController) {
                                     " playback report"
                             )
                             appendLine(
-                                "Episode: ${c.args.episodeLabel}"
+                                "Episode: $episodeLabel"
                             )
                             appendLine(
                                 "Source: " +
-                                    (c.activeSourceName
+                                    (activeSourceName
                                         ?: "unknown")
                             )
                             appendLine(
                                 "Playing server: " +
-                                    (c.currentLink?.hoster
+                                    (currentLink?.hoster
                                         ?.displayLabel
                                         ?.ifBlank {
-                                            c.currentLink
+                                            currentLink
                                                 ?.hoster?.name
                                         } ?: "none")
                             )
                             appendLine(
                                 "Audio intent: " +
-                                    (c.typedAudioIntent
+                                    (typedAudioIntent
                                         ?.javaClass
                                         ?.simpleName
                                         ?: "default") +
                                     " revision=" +
-                                    c.audioIntentRevision +
+                                    audioIntentRevision +
                                     " audioPick=" +
-                                    c.audioPick
+                                    audioPick
                             )
                             appendLine(
                                 "Audio tracks: " +
@@ -13353,18 +17255,18 @@ internal fun PlayerContent(c: PlayerController) {
                             )
                             appendLine(
                                 "Manifest heights: " +
-                                    c.playingManifestHeights
+                                    playingManifestHeights
                                         .joinToString(",")
                             )
                             appendLine(
                                 "Quality heights: " +
-                                    c.variantOptions
+                                    variantOptions
                                         .map { it.height }
                                         .joinToString(",")
                             )
                             appendLine(
                                 "Pending servers: " +
-                                    c.pendingServerRows
+                                    pendingServerRows
                                         .joinToString(", ") {
                                             it.name + " [" +
                                                 it.type + "]" +
@@ -13386,31 +17288,31 @@ internal fun PlayerContent(c: PlayerController) {
                             appendLine(
                                 "Volume percent: " +
                                     volumePercent(
-                                        c.volumeLevel,
-                                        c.boostMb
+                                        volumeLevel,
+                                        boostMb
                                     ) + " boostMb=" +
-                                    c.boostMb
+                                    boostMb
                             )
                             appendLine(
                                 "Server details: " +
-                                    if (c.loadAllRunning) {
+                                    if (loadAllRunning) {
                                         "checking in " +
                                             "background"
                                     } else {
-                                        c.loadAllProgressLabel
+                                        loadAllProgressLabel
                                             .ifBlank {
                                                 "not checking"
                                             }
                                     }
                             )
-                            if (c.failoverAttempts
+                            if (failoverAttempts
                                     .isNotEmpty()
                             ) {
                                 appendLine("Failover:")
                                 com.xanyme.app.data
                                     .Diagnostics
                                     .failoverLines(
-                                        c.failoverAttempts
+                                        failoverAttempts
                                     ).forEach {
                                         appendLine("- $it")
                                     }
@@ -13420,10 +17322,10 @@ internal fun PlayerContent(c: PlayerController) {
                 )
             }
         }
-        // Loading bar: Back
+        // Loading bar (1.23.25 clean loading): Back
         // ONLY, phone and TV — no Source pill, no
         // Servers pill, no server names/buttons on the
-        // loading screen itself. Playing chrome
+        // loading screen itself (owner). Playing chrome
         // and the error surfaces keep their doors.
         // It also covers a switch whose chrome auto-hid;
         },
@@ -13435,16 +17337,16 @@ internal fun PlayerContent(c: PlayerController) {
         // AND controls are wanted — buffering during
         // playback must not stick Back/Source on a
         // fullscreen picture with controls hidden
-        // . TV keeps the buffering
+        // (1.22.34 owner proof). TV keeps the buffering
         // door (D-pad reach). One visibility truth.
-        if (((c.loading || c.sourceSwitching) ||
-                (c.isTv && c.buffering)) &&
-            !c.chromeWanted &&
-            (c.isTv || c.controlsVisible || c.loading) &&
-            c.streamError == null && c.resumePrompt == null &&
-            !c.externalReturnAskOpen && !c.externalBounceOpen &&
-            c.externalMessage == null &&
-            c.externalPickerChoices == null && !c.screenLocked && !c.inPip
+        if (((loading || sourceSwitching) ||
+                (isTv && buffering)) &&
+            !chromeWanted &&
+            (isTv || controlsVisible || loading) &&
+            streamError == null && resumePrompt == null &&
+            !externalReturnAskOpen && !externalBounceOpen &&
+            externalMessage == null &&
+            externalPickerChoices == null && !screenLocked && !inPip
         ) {
             // Claim TV focus for Back while the viewer
             // is interacting (controls up / panel just
@@ -13452,37 +17354,37 @@ internal fun PlayerContent(c: PlayerController) {
             // hidden: the bar is shown then, and Back
             // must be D-pad reachable, never parked on
             // the anchor behind it.
-            val claimDoor = c.isTv &&
-                (c.controlsVisible || c.buffering || c.loading) &&
-                !c.sourcesOpen && !c.settingsOpen && !c.episodesOpen
+            val claimDoor = isTv &&
+                (controlsVisible || buffering || loading) &&
+                !sourcesOpen && !settingsOpen && !episodesOpen
             Row(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(
-                        start = c.sidePad,
-                        top = if (c.isTv) du(28f) else 12.dp
+                        start = sidePad,
+                        top = if (isTv) du(28f) else 12.dp
                     ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (c.isTv) {
+                if (isTv) {
                     // Escape doors on stuck loading
-                    // : Back + Change source
+                    // (1.23.29): Back + Change source
                     // + Diagnostics. No server names,
                     // no finding text. Back keeps the
                     // sole initial focus claim.
                     TvControlPill(
                         label = "Back",
                         icon = Icons.Filled.ArrowBack,
-                        onClick = { c.args.onBack() },
+                        onClick = { onBack() },
                         isFirst = true,
                         isLast = false,
                         claimFocus = claimDoor
                     )
-                    if (c.args.switchLoader != null) {
+                    if (switchLoader != null) {
                         TvControlPill(
                             label = "Change source",
                             icon = Icons.Filled.List,
-                            onClick = { c.sourcesOpen = true },
+                            onClick = { sourcesOpen = true },
                             isFirst = false,
                             isLast = false,
                             claimFocus = false
@@ -13491,7 +17393,7 @@ internal fun PlayerContent(c: PlayerController) {
                     TvControlPill(
                         label = "Diagnostics",
                         icon = Icons.Filled.Settings,
-                        onClick = { c.args.onOpenDiagnostics() },
+                        onClick = { onOpenDiagnostics() },
                         isFirst = false,
                         isLast = true,
                         claimFocus = false
@@ -13565,85 +17467,85 @@ internal fun PlayerContent(c: PlayerController) {
                         }
                     }
                     door(Icons.Filled.ArrowBack, "Back") {
-                        c.args.onBack()
+                        onBack()
                     }
-                    if (c.args.switchLoader != null) {
+                    if (switchLoader != null) {
                         Spacer(
                             modifier = Modifier.width(8.dp)
                         )
                         door(Icons.Filled.List, "Change source") {
-                            c.sourcesOpen = true
+                            sourcesOpen = true
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     door(Icons.Filled.Settings, "Diagnostics") {
-                        c.args.onOpenDiagnostics()
+                        onOpenDiagnostics()
                     }
                 }
             }
         }
-        if (c.sourcesOpen) {
-            if (c.isTv) {
+        if (sourcesOpen) {
+            if (isTv) {
                 TvSourcesPanel(
-                    options = c.args.sourceOptions,
-                    activeKey = c.activeSourceKeyState,
-                    activePlaying = c.firstFrameRendered && !c.loading && !c.buffering,
-                    activeBuffering = c.firstFrameRendered && c.buffering,
-                    onSelect = { key -> c.switchSource(key) },
-                    onDismiss = { c.closePanelToControls() },
-                    onActivity = { c.panelActivityTick++ }
+                    options = sourceOptions,
+                    activeKey = activeSourceKeyState,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
+                    onSelect = { key -> switchSource(key) },
+                    onDismiss = { closePanelToControls() },
+                    onActivity = { panelActivityTick++ }
                 )
             } else {
                 PhoneSourcesPanel(
-                    options = c.args.sourceOptions,
-                    activeKey = c.activeSourceKeyState,
-                    activePlaying = c.firstFrameRendered && !c.loading && !c.buffering,
-                    activeBuffering = c.firstFrameRendered && c.buffering,
-                    onSelect = { key -> c.switchSource(key) },
-                    onDismiss = { c.closePanelToControls() },
-                    onActivity = { c.panelActivityTick++ }
+                    options = sourceOptions,
+                    activeKey = activeSourceKeyState,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
+                    onSelect = { key -> switchSource(key) },
+                    onDismiss = { closePanelToControls() },
+                    onActivity = { panelActivityTick++ }
                 )
             }
         }
-        if (c.episodesOpen) {
-            if (c.isTv) {
+        if (episodesOpen) {
+            if (isTv) {
                 TvEpisodesPanel(
-                    episodeNumbers = c.args.episodeNumbers,
-                    currentEpisode = c.args.episodeNumber,
-                    mediaId = c.args.mediaId,
-                    coverUrl = c.args.coverUrl,
-                    rangeIndex = c.episodeRange,
-                    onRange = { c.episodeRange = it },
+                    episodeNumbers = episodeNumbers,
+                    currentEpisode = episodeNumber,
+                    mediaId = mediaId,
+                    coverUrl = coverUrl,
+                    rangeIndex = episodeRange,
+                    onRange = { episodeRange = it },
                     onSelect = { n ->
-                        c.episodesOpen = false
-                        c.args.onSelectEpisode?.invoke(n)
+                        episodesOpen = false
+                        onSelectEpisode?.invoke(n)
                     },
-                    onDismiss = { c.closePanelToControls() },
-                    onActivity = { c.panelActivityTick++ }
+                    onDismiss = { closePanelToControls() },
+                    onActivity = { panelActivityTick++ }
                 )
             } else {
                 PhoneEpisodesPanel(
-                    episodeNumbers = c.args.episodeNumbers,
-                    currentEpisode = c.args.episodeNumber,
-                    activePlaying = c.firstFrameRendered && !c.loading && !c.buffering,
-                    activeBuffering = c.firstFrameRendered && c.buffering,
+                    episodeNumbers = episodeNumbers,
+                    currentEpisode = episodeNumber,
+                    activePlaying = firstFrameRendered && !loading && !buffering,
+                    activeBuffering = firstFrameRendered && buffering,
                     onSelect = { n ->
-                        c.episodesOpen = false
-                        c.args.onSelectEpisode?.invoke(n)
+                        episodesOpen = false
+                        onSelectEpisode?.invoke(n)
                     },
-                    onDismiss = { c.closePanelToControls() },
-                    onActivity = { c.panelActivityTick++ }
+                    onDismiss = { closePanelToControls() },
+                    onActivity = { panelActivityTick++ }
                 )
             }
         }
-        // Lock screen (phone; both faces, user
+        // Lock screen (1.22.6 phone; 1.22.9 both faces, owner
         // override): chrome + gestures off, ONE unlock door.
         // Back unlocks via the core BackHandler; on TV the
         // Unlock pill is the only focusable node, claims focus
         // on lock, traps every direction, and OK unlocks —
         // every other key does nothing (onAnyKeyDown gate).
-        if (c.screenLocked) {
-          if (c.isTv) {
+        if (screenLocked) {
+          if (isTv) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.BottomCenter
@@ -13652,7 +17554,7 @@ internal fun PlayerContent(c: PlayerController) {
                     TvControlPill(
                         label = "Unlock",
                         icon = Icons.Filled.LockOpen,
-                        onClick = { c.unlockScreen() },
+                        onClick = { unlockScreen() },
                         isFirst = true,
                         isLast = true,
                         claimFocus = true
@@ -13662,7 +17564,7 @@ internal fun PlayerContent(c: PlayerController) {
           } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 Button(
-                    onClick = { c.unlockScreen() },
+                    onClick = { unlockScreen() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.Black.copy(alpha = 0.65f),
                         contentColor = Color.White
@@ -13680,36 +17582,36 @@ internal fun PlayerContent(c: PlayerController) {
         }
         // Exiting phone chrome: input off while it fades, so
         // a half-gone Next/control cannot be tapped.
-        if (!c.isTv && c.chromeMounted && !c.chromeWanted) {
+        if (!isTv && chromeMounted && !chromeWanted) {
             Box(
                 modifier = Modifier.fillMaxSize()
                     .inputDisabled(true)
             )
         }
-        // Skip pill:
+        // Skip pill (1.3.0, Part B; OWN LAYER since 1.5.0):
         // while the play head is inside a length-matched skip
         // interval, this focusable pill offers the jump to the
-        // interval's end.: the
+        // interval's end. 1.22.8 (row 78, owner's rule): the
         // pill is part of the player controls — it shows only
         // while the controls show (chromeWanted, which already
         // carries controlsVisible + lock + PiP + loading +
         // error + resume terms), so tap-off and the 5 s
         // auto-hide take controls and pill together, and
         // tap-on inside the interval brings both back. (The
-        // – layer was chrome-independent and the
+        // 1.5.0–1.22.7 layer was chrome-independent and the
         // pill stayed on screen with controls off — the
-        // regression the user reported.) The panel, the
+        // regression the owner reported.) The panel, the
         // next-episode card and auto-skip still outrank it;
         // auto-skip and lock gates are unchanged. It animates
         // in and out on the M3 tokens (fade + rise), input off
         // while exiting. Focus: it never claims focus on
-        // appear; when the interval passes or the
+        // appear (1.17.9); when the interval passes or the
         // chrome hides while it holds focus, the hand-off
         // effects send focus to the seek bar / anchor, so
         // focus never dies with the pill and a hidden pill
         // never holds it.
-        // (Defect 5, the correction): the layer is
-        // visible ONLY while an interval is active — 's
+        // 1.17.1 (Defect 5, owner's correction): the layer is
+        // visible ONLY while an interval is active — 1.17.0's
         // gate carried `|| isTv` (to keep the MegaSkip pill
         // permanently on screen), so on TV the pills NEVER
         // left, and the MegaSkip pill beside it was a
@@ -13726,26 +17628,26 @@ internal fun PlayerContent(c: PlayerController) {
             // !inPip && !loading && no error && no resume
             // prompt: one visibility truth for controls + pill.
             visible = skipPillVisible(
-                chromeWanted = c.chromeWanted,
-                hasActiveSkip = c.activeSkip != null,
+                chromeWanted = chromeWanted,
+                hasActiveSkip = activeSkip != null,
                 // Off mode (Patch F3): no pill at all.
-                autoSkip = c.autoSkipFor(c.activeSkip?.type) ||
-                    c.prefSkipMode == PlayerPrefs.SKIP_MODE_OFF,
-                overlayOpen = c.nextCardVisible || c.settingsOpen ||
-                    c.episodesOpen || c.sourcesOpen,
-                inAutoWindow = c.skipAutoWindow,
-                baseBlocked = c.screenLocked || c.inPip || c.loading ||
-                    c.streamError != null || c.resumePrompt != null
+                autoSkip = autoSkipFor(activeSkip?.type) ||
+                    prefSkipMode == PlayerPrefs.SKIP_MODE_OFF,
+                overlayOpen = nextCardVisible || settingsOpen ||
+                    episodesOpen || sourcesOpen,
+                inAutoWindow = skipAutoWindow,
+                baseBlocked = screenLocked || inPip || loading ||
+                    streamError != null || resumePrompt != null
             ),
-            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(c.isTv),
-            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(c.isTv),
+            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(isTv),
+            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(isTv),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(
-                    // (Defect 1): the end inset is
+                    // 1.17.1 (Defect 1): the end inset is
                     // floored at the safe frame's — du(40)
                     // under-runs a 48dp crop at scale 1.
-                    if (c.isTv) {
+                    if (isTv) {
                         Modifier.padding(
                             end = maxOf(du(40f), LocalTvSafeFrame.current.insetHDp.dp),
                             bottom = du(176f)
@@ -13754,7 +17656,7 @@ internal fun PlayerContent(c: PlayerController) {
                         // Clear above the bottom bar (60dp
                         // seek strip + icon row) — never
                         // overlapping seek or doors.
-                        Modifier.padding(end = c.sidePad, bottom = 116.dp)
+                        Modifier.padding(end = sidePad, bottom = 116.dp)
                     }
                 )
         ) {
@@ -13764,9 +17666,9 @@ internal fun PlayerContent(c: PlayerController) {
                         transition.targetState == androidx.compose.animation.EnterExitState.PostExit
                 )
             ) {
-            val iv = c.activeSkip ?: c.lastSkip
-            if (c.isTv) {
-                // TV song pill: the ONE remaining
+            val iv = activeSkip ?: lastSkip
+            if (isTv) {
+                // TV song pill (1.17.1): the ONE remaining
                 // pill at the right-40 / bottom-120 anchor —
                 // black 70% fill, 2u border (white 38% at
                 // rest, accent focused), H18/V10 padding,
@@ -13778,24 +17680,24 @@ internal fun PlayerContent(c: PlayerController) {
                 if (iv != null) {
                     TvSkipPill(
                         label = iv.label,
-                        gate = c.skipGate,
-                        seekGate = c.seekGate,
-                        anchorGate = c.controlsAnchorGate,
-                        topRowRequester = c.topRowRequester,
-                        controlsVisible = c.controlsVisible,
-                        // : NO focus claim on appear —
+                        gate = skipGate,
+                        seekGate = seekGate,
+                        anchorGate = controlsAnchorGate,
+                        topRowRequester = topRowRequester,
+                        controlsVisible = controlsVisible,
+                        // 1.17.9: NO focus claim on appear —
                         // the pill used to seize focus the
                         // moment a song started, so the
-                        // the centre press (meant as
+                        // owner's centre press (meant as
                         // pause) fired the skip. It fires
                         // now only on a deliberate navigation
                         // onto it. See TvSkipPill's KDoc.
-                        onFocusChange = { c.skipPillFocused = it },
+                        onFocusChange = { skipPillFocused = it },
                         onClick = {
                             val endMs = com.xanyme.app.data.SkipTimes
-                                .landingMs(iv, c.durationMs)
-                            c.exoPlayer.seekToSkipLanding(endMs)
-                            c.positionMs = endMs
+                                .landingMs(iv, durationMs)
+                            exoPlayer.seekToSkipLanding(endMs)
+                            positionMs = endMs
                         }
                     )
                 }
@@ -13803,9 +17705,9 @@ internal fun PlayerContent(c: PlayerController) {
                 Button(
                     onClick = {
                         val endMs = com.xanyme.app.data.SkipTimes
-                            .landingMs(iv, c.durationMs)
-                        c.exoPlayer.seekToSkipLanding(endMs)
-                        c.positionMs = endMs
+                            .landingMs(iv, durationMs)
+                        exoPlayer.seekToSkipLanding(endMs)
+                        positionMs = endMs
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = AccentStore.currentOnDark.color,
@@ -13814,9 +17716,9 @@ internal fun PlayerContent(c: PlayerController) {
                     shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(52.dp)
-                        .onFocusChanged { c.skipPillFocused = it.isFocused || it.hasFocus }
-                        .tvInitialFocusIf(c.isTv)
-                        .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
+                        .onFocusChanged { skipPillFocused = it.isFocused || it.hasFocus }
+                        .tvInitialFocusIf(isTv)
+                        .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                 ) {
                     Text(
                         iv.label,
@@ -13827,34 +17729,34 @@ internal fun PlayerContent(c: PlayerController) {
             }
             }
         }
-        // Next-episode card:
+        // Next-episode card (1.2.0, R1; OWN LAYER since 1.5.0):
         // appears when an episode ends with a next one
         // available. While it counts down, Cancel holds first
         // focus; the countdown ending PLAYS the next episode on
-        // its own (the settled answer); any keypress stops
+        // its own (owner's settled answer); any keypress stops
         // the countdown and leaves the card as a plain offer;
         // Back dismisses it (PlayerBackDiscipline). It also
         // used to compose only inside the chrome block — but at
         // episode end the chrome has been hidden for the whole
         // episode, so the card never actually rendered while
         // its countdown ran; its own layer (with the M3
-        // fade + rise) is the fix, found in the full-app
+        // fade + rise) is the fix, found in the 1.5.0 full-app
         // check. Surface colour now comes from the M3 role
         // (this theme's surface IS SurfaceDark).
         AnimatedVisibility(
-            visible = c.nextCardEffective && c.args.onNext != null,
-            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(c.isTv),
-            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(c.isTv),
+            visible = nextCardEffective && onNext != null,
+            enter = com.xanyme.app.ui.theme.XMotion.sheetEnter(isTv),
+            exit = com.xanyme.app.ui.theme.XMotion.sheetExit(isTv),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .then(
-                    if (c.isTv) {
+                    if (isTv) {
                         Modifier.padding(
                             end = maxOf(du(40f), LocalTvSafeFrame.current.insetHDp.dp),
                             bottom = du(160f)
                         )
                     } else {
-                        Modifier.padding(end = c.sidePad, bottom = 116.dp)
+                        Modifier.padding(end = sidePad, bottom = 116.dp)
                     }
                 )
         ) {
@@ -13865,7 +17767,7 @@ internal fun PlayerContent(c: PlayerController) {
                 )
             ) {
             Column(
-                modifier = if (c.isTv) {
+                modifier = if (isTv) {
                     Modifier
                         .width(minOf(du(420f), (LocalTvSafeFrame.current.widthDp * 0.6f).dp))
                         .clip(androidx.compose.foundation.shape.RoundedCornerShape(du(12f)))
@@ -13884,56 +17786,56 @@ internal fun PlayerContent(c: PlayerController) {
                     "Up next",
                     // TV card is black in both themes.
                     color = PlayerOverlayColors.Muted,
-                    fontSize = if (c.isTv) su(16f) else 14.sp,
+                    fontSize = if (isTv) su(16f) else 14.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
                 )
                 Text(
-                    "Episode ${c.args.episodeNumbers.firstOrNull { it > c.args.episodeNumber } ?: (c.args.episodeNumber + 1)}",
+                    "Episode ${episodeNumbers.firstOrNull { it > episodeNumber } ?: (episodeNumber + 1)}",
                     color = PlayerOverlayColors.OnSurface,
-                    fontSize = if (c.isTv) su(16f) else 20.sp,
+                    fontSize = if (isTv) su(16f) else 20.sp,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                     modifier = Modifier.padding(top = 4.dp)
                 )
                 Text(
-                    if (c.nextCardStopped) {
+                    if (nextCardStopped) {
                         "Press Play now when you're ready."
                     } else {
-                        "Playing in ${c.nextCountdown} s — Back cancels."
+                        "Playing in $nextCountdown s — Back cancels."
                     },
                     color = PlayerOverlayColors.Muted,
-                    fontSize = if (c.isTv) su(13f) else 14.sp,
+                    fontSize = if (isTv) su(13f) else 14.sp,
                     modifier = Modifier.padding(top = 6.dp)
                 )
                 Row(modifier = Modifier.padding(top = 16.dp)) {
                     OutlinedButton(
                         onClick = {
-                            c.nextCardStopped = true
-                            c.nextCardVisible = false
-                            c.controlsVisible = true
-                            c.controlsTick++
-                            c.scope.launch { c.seekGate.claim() }
+                            nextCardStopped = true
+                            nextCardVisible = false
+                            controlsVisible = true
+                            controlsTick++
+                            scope.launch { seekGate.claim() }
                         },
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(52.dp)
-                            .focusGate(c.nextCancelGate)
+                            .focusGate(nextCancelGate)
                             .focusProperties {
-                                right = c.nextPlayGate.requesterOrDefault()
+                                right = nextPlayGate.requesterOrDefault()
                                 left = FocusRequester.Cancel
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp))
                     ) {
                         Text("Cancel", color = Color.White, fontSize = 16.sp)
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Button(
                         onClick = {
-                            if (!c.nextFired) {
-                                c.nextFired = true
-                                c.nextCardVisible = false
-                                c.args.onNext?.invoke()
+                            if (!nextFired) {
+                                nextFired = true
+                                nextCardVisible = false
+                                onNext?.invoke()
                             }
                         },
                         colors = ButtonDefaults.buttonColors(
@@ -13943,14 +17845,14 @@ internal fun PlayerContent(c: PlayerController) {
                         shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .height(52.dp)
-                            .focusGate(c.nextPlayGate)
+                            .focusGate(nextPlayGate)
                             .focusProperties {
-                                left = c.nextCancelGate.requesterOrDefault()
+                                left = nextCancelGate.requesterOrDefault()
                                 right = FocusRequester.Cancel
                                 up = FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                             }
-                            .tvFocus(c.isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
+                            .tvFocus(isTv, androidx.compose.foundation.shape.RoundedCornerShape(12.dp), ringColor = AccentStore.onColorOnDark)
                     ) {
                         Text(
                             "Play now",
@@ -13966,4138 +17868,14 @@ internal fun PlayerContent(c: PlayerController) {
         // strength the moment the player opens, easing away over
         // 250 ms while the stream buffers underneath. It carries
         // no click handling, so it never eats a key or a tap.
-        if (c.lightsAlpha > 0f) {
+        if (lightsAlpha > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = c.lightsAlpha))
+                    .background(Color.Black.copy(alpha = lightsAlpha))
             )
         }
         }
         )
     )
-}
-
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.ui.ExperimentalComposeUiApi::class, UnstableApi::class)
-@Composable
-internal fun PlayerCore(args: PlayerCoreArgs) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val c = remember { PlayerController(args, context, scope) }
-    c.args = args
-    c.context = context
-    // Appearance + per-show keys are derived values:
-    // refresh them every recomposition (reading the
-    // AppearanceStore state here keeps PlayerCore
-    // subscribed, exactly as the old locals did).
-    c.showSpeedKey = args.mediaId?.let { "player_speed_$it" }
-    c.subColorName =
-        com.xanyme.app.ui.theme.AppearanceStore.subtitleColorName
-    c.subPresetValue =
-        com.xanyme.app.ui.theme.AppearanceStore.subtitlePreset
-    c.playerBgValue =
-        com.xanyme.app.ui.theme.AppearanceStore.playerBackground
-    c.showSubKey = perShowTrackPrefsKey(
-        "sub", args.mediaId, args.intentIdentityOverride, args.title
-    )
-    c.showAudioKey = perShowTrackPrefsKey(
-        "audio", args.mediaId, args.intentIdentityOverride, args.title
-    )
-    val intentIdentityNow = playbackIntentIdentity(
-        args.mediaId, args.intentIdentityOverride, args.title
-    )
-    if (intentIdentityNow != c.intentIdentity) {
-        c.intentIdentity = intentIdentityNow
-        c.intentPrefsKey = playbackIntentPrefsKey(intentIdentityNow)
-        c.playbackIntent = parsePlaybackIntent(
-            c.prefs.getString(c.intentPrefsKey, null)
-        )
-    }
-    // Keyed-remember resets (fullScreen / watched /
-    // history throttle / secondary label): a core
-    // reused for another episode starts these fresh,
-    // exactly as remember(mediaId, episodeNumber) did.
-    LaunchedEffect(args.mediaId, args.episodeNumber) {
-        c.fullScreen = !context.isTv()
-        c.watchedMarked = false
-        c.lastHistoryWriteMs = 0L
-        c.lastHistoryTitle = ""
-        c.secondarySubLabel = c.prefs.getString(
-            "secondary_sub_" + (args.mediaId ?: 0), "Off"
-        ) ?: "Off"
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            LocalProxyServers.releaseForLinks(c.videos)
-            // : leaving the player ends any external
-            // handoff proxy — it must not outlive the screen
-            // that handed its token out.
-            ExternalPlayer.stopStreamProxy(c.context)
-        }
-    }
-    LaunchedEffect(c.doubleTapRearmAtMs) {
-        if (c.doubleTapRearmAtMs > 0L) {
-            delay(PLAYER_DOUBLE_TAP_WINDOW_MS + 50L)
-            c.doubleTapRearmAtMs = 0L
-        }
-    }
-    val inPip by PipState.inPip.collectAsState()
-    c.inPip = inPip
-    LaunchedEffect(
-        c.secondarySubLabel, c.currentIndex, c.videos
-    ) {
-        c.secondaryCues = emptyList()
-        if (c.secondarySubLabel == "Off") {
-            return@LaunchedEffect
-        }
-        val link = c.videos.getOrNull(c.currentIndex)
-            ?: return@LaunchedEffect
-        val entry = link.subtitleUrls.firstOrNull {
-            it.first.equals(
-                c.secondarySubLabel, ignoreCase = true
-            )
-        } ?: return@LaunchedEffect
-        val url = entry.second
-        if (!url.startsWith("http://") &&
-            !url.startsWith("https://")
-        ) {
-            return@LaunchedEffect
-        }
-        c.secondaryCues = withContext(
-            kotlinx.coroutines.Dispatchers.IO
-        ) {
-            // Shared client, subtitle-road headers
-            // (donor identity when borrowed), status
-            // checked, bounded streaming read.
-            fetchSecondarySubtitleCues(
-                url, subtitleHeadersFor(link)
-            )
-        }
-    }
-    // Saveable: if the process dies while the other player
-    // is in front (a real risk on a 2 GB TV box), the return
-    // must still land — and Stage 2 must not launch the
-    // other player again in a loop.
-    val externalDecisionMadeState = rememberSaveable {
-        mutableStateOf(false)
-    }
-    c.externalDecisionMadeState = externalDecisionMadeState
-    val externalAwaitingReturnState = rememberSaveable {
-        mutableStateOf(false)
-    }
-    c.externalAwaitingReturnState = externalAwaitingReturnState
-    val externalLaunchedAtMsState = rememberSaveable {
-        mutableLongStateOf(0L)
-    }
-    c.externalLaunchedAtMsState = externalLaunchedAtMsState
-    val externalDroppedHeadersState = rememberSaveable {
-        mutableStateOf(false)
-    }
-    c.externalDroppedHeadersState = externalDroppedHeadersState
-    val externalStoppedInternalState = rememberSaveable {
-        mutableStateOf(false)
-    }
-    c.externalStoppedInternalState = externalStoppedInternalState
-    // The External button/door was used for THIS
-    // episode, whatever the Settings mode: an external
-    // finish then auto-advances when auto-next is on
-    // (P1, ), not only in External mode.
-    val externalUsedThisEpisodeState = rememberSaveable {
-        mutableStateOf(false)
-    }
-    c.externalUsedThisEpisodeState = externalUsedThisEpisodeState
-    // Remembered-player road (2026-12-18): External
-    // player opens the remembered app DIRECTLY (both faces);
-    // the picker shows only when nothing is remembered,
-    // Ask-every-time picked "Another player", the panel row
-    // asks to choose, or a quick bounce offered another
-    // road. The launched package/activity/road ride beside
-    // the handoff for the bounce check + Diagnostics
-    // (never a URL or token).
-    // Saveable launch metadata: if the process dies while
-    // the other player is in front (2 GB box), the return
-    // still knows which player/source/road it was.
-    val externalLaunchedPackageState = rememberSaveable {
-        mutableStateOf<String?>(null)
-    }
-    c.externalLaunchedPackageState = externalLaunchedPackageState
-    val externalLaunchedLabelState = rememberSaveable {
-        mutableStateOf<String?>(null)
-    }
-    c.externalLaunchedLabelState = externalLaunchedLabelState
-    val externalLaunchedActivityState = rememberSaveable {
-        mutableStateOf<String?>(null)
-    }
-    c.externalLaunchedActivityState = externalLaunchedActivityState
-    val externalLaunchedRoadState = rememberSaveable {
-        mutableStateOf("")
-    }
-    c.externalLaunchedRoadState = externalLaunchedRoadState
-    val externalLaunchedSourceKeyState = rememberSaveable {
-        mutableStateOf("")
-    }
-    c.externalLaunchedSourceKeyState = externalLaunchedSourceKeyState
-    LaunchedEffect(c.sourcesOpen) {
-        if (c.sourcesOpen) {
-            c.args.onSourcesPanelOpen?.invoke()
-        }
-    }
-    LaunchedEffect(c.settingsOpen) {
-        if (!c.settingsOpen) c.pickOutcome = ""
-    }
-    val pendingFlow by ExtensionBridge
-        .pendingServersFlow.collectAsState()
-    c.pendingFlow = pendingFlow
-    val manualPendingIdentity by ExtensionBridge
-        .manualPendingIdentity.collectAsState()
-    c.manualPendingIdentity = manualPendingIdentity
-    c.pendingIdentityKey =
-        com.xanyme.app.data.StreamWalkPolicy
-            .pendingIdentityKey(
-                pendingKeys = pendingFlow.keys,
-                servingKey =
-                    "${c.servingSourceId}|${c.servingEpisodeUrl}",
-                identityEpisodeUrl = c.args.identityEpisodeUrl,
-                latestManualKey = manualPendingIdentity
-                    ?.takeIf {
-                        it.atMs >=
-                            c.pendingPlayerOpenedAtMs - 1_000L
-                    }?.key,
-                preferLatestManual = c.loading ||
-                    c.sourceSwitching || c.loadError != null ||
-                    c.videos.isEmpty()
-            )
-    c.pendingSourceId = c.pendingIdentityKey
-        ?.substringBefore('|')?.toLongOrNull() ?: 0L
-    c.pendingEpisodeUrl = c.pendingIdentityKey
-        ?.substringAfter('|', "") ?: ""
-    // Rows follow the identity live: the walk
-    // publishing/answering/failing servers updates
-    // Quality during loading, unioned by slotId.
-    LaunchedEffect(c.pendingIdentityKey, pendingFlow) {
-        val key = c.pendingIdentityKey ?: return@LaunchedEffect
-        val sid = key.substringBefore('|')
-            .toLongOrNull() ?: return@LaunchedEffect
-        val epUrl = key.substringAfter('|', "")
-        if (sid == 0L || epUrl.isBlank()) {
-            return@LaunchedEffect
-        }
-        val rows = pendingFlow[key]
-            ?: ExtensionBridge.pendingServerRows(
-                sid, epUrl
-            )
-        c.pendingServerRows = c.unionPendingRows(
-            sid, epUrl, rows
-        )
-    }
-    // Auto details fill: after the first
-    // frame only, so it never slows playback
-    // start; continues while playing even with
-    // the panel closed; cancelled on leave /
-    // episode / source / server switch by the
-    // roads that own those switches.
-    LaunchedEffect(
-        c.firstFrameRendered, c.servingSourceId,
-        c.servingEpisodeUrl, c.videos.isNotEmpty(),
-        c.loading, c.buffering, c.detailsBufferPaused,
-        c.bufferedMs, c.positionMs, c.durationMs,
-        // Failed-tap re-arm: the tick
-        // re-fires this even when first frame /
-        // identity never changed.
-        c.detailsAutoRearmTick
-    ) {
-        if (c.firstFrameRendered && !c.loading &&
-            !c.buffering && !c.detailsBufferPaused &&
-            c.videos.isNotEmpty() &&
-            detailsFillDueLocal(
-                (c.bufferedMs - c.positionMs)
-                    .coerceAtLeast(0L),
-                c.positionMs, c.durationMs,
-                c.detailsPresetMinBufferMs,
-                c.detailsPlayingMs)
-        ) {
-            c.startLoadAllServers(auto = true)
-        }
-    }
-    // Buffering / low buffer pauses NEW details
-    // launches:
-    // in-flight slots finish, the queue survives —
-    // a rebuffer PAUSES the fill, never cancels it
-    // (cancelling threw away every queued slot and
-    // the fill restarted from zero, or never, behind
-    // a struggling stream). Resume waits for the
-    // preset bar, not the first recovered frame.
-    LaunchedEffect(
-        c.buffering, c.bufferedMs, c.positionMs,
-        c.durationMs, c.servingSourceId,
-        c.servingEpisodeUrl
-    ) {
-        val paused = detailsPausedForBuffer(
-            buffering = c.buffering,
-            bufferedAheadMs = (c.bufferedMs - c.positionMs)
-                .coerceAtLeast(0L),
-            positionMs = c.positionMs,
-            durationMs = c.durationMs,
-            presetMinBufferMs =
-                c.detailsPresetMinBufferMs,
-            currentlyPaused = c.detailsBufferPaused,
-            playingSinceFirstFrameMs = c.detailsPlayingMs
-        )
-        if (paused != c.detailsBufferPaused) {
-            c.detailsBufferPaused = paused
-        }
-        if (c.servingSourceId != 0L &&
-            c.servingEpisodeUrl.isNotBlank()
-        ) {
-            ExtensionBridge.setDetailsPaused(
-                c.servingSourceId, c.servingEpisodeUrl,
-                paused
-            )
-        }
-    }
-    // Donor reload: when the playing link
-    // or its subtitle donor changes and timing is
-    // remembered, load THAT donor's stored offset
-    // (series fallback inside subtitleOffsetMs) —
-    // one donor's fix never shifts another's cues.
-    // Remember off = the session value stands; a
-    // server switch never silently resets it. The
-    // applied stamp moves with the loaded value
-    // (review fix): the parser factory reads the
-    // live offset, so cues parsed from here ride
-    // the donor value, and a stale stamp made the
-    // manual re-prepare decision compare against
-    // the previous donor's offset.
-    c.subOffsetDonorLabel =
-        c.videos.getOrNull(c.currentIndex)
-            ?.borrowedSubtitlesFrom ?: ""
-    val subOffsetLinkUrl =
-        c.videos.getOrNull(c.currentIndex)?.url ?: ""
-    LaunchedEffect(
-        c.currentIndex, subOffsetLinkUrl,
-        c.subOffsetDonorLabel, c.subDelayRemember
-    ) {
-        if (c.subDelayRemember &&
-            subOffsetLinkUrl.isNotBlank()
-        ) {
-            c.subDelayMs = PlayerPrefs.subtitleOffsetMs(
-                c.prefs, c.args.mediaId, c.subOffsetDonorLabel
-            )
-            c.subOffsetAppliedMs = c.subDelayMs
-        }
-    }
-    c.earlierLink = c.videos.getOrNull(c.currentIndex)
-    c.earlierSelectedExtIdx = playerTextTracks(c.tracks)
-        .firstOrNull { it.selected && it.external }
-        ?.format?.id?.removePrefix("external:")
-        ?.toIntOrNull()
-    // The selected file itself, sign aside: the
-    // timing pick reads this to tell the truth
-    // before the new offset recomposes.
-    val earlierLinkNow = c.earlierLink
-    c.earlierFileEntry = if (
-        c.subPref != "off" &&
-        earlierLinkNow != null &&
-        !earlierLinkNow.hardSubbed &&
-        earlierLinkNow.subType != "hard"
-    ) {
-        c.earlierSelectedExtIdx?.let { idx ->
-            earlierLinkNow.subtitleUrls.getOrNull(idx)
-        }
-    } else {
-        null
-    }
-    c.earlierEntry = if (c.subDelayMs < 0) {
-        c.earlierFileEntry
-    } else {
-        null
-    }
-    val earlierEntryNow = c.earlierEntry
-    c.earlierFetchKey = if (
-        earlierLinkNow != null && earlierEntryNow != null
-    ) {
-        earlierLinkNow.url + "|" + c.earlierSelectedExtIdx +
-            "|" + earlierEntryNow.second
-    } else {
-        ""
-    }
-    LaunchedEffect(c.earlierFetchKey) {
-        if (c.earlierFetchKey.isBlank()) {
-            c.primaryEarlierCues = emptyList()
-            c.primaryEarlierLoadedKey = ""
-            return@LaunchedEffect
-        }
-        val link = c.earlierLink
-            ?: return@LaunchedEffect
-        val entry = c.earlierEntry
-            ?: return@LaunchedEffect
-        val cues = withContext(Dispatchers.IO) {
-            fetchSecondarySubtitleCues(
-                entry.second, subtitleHeadersFor(link)
-            )
-        }
-        c.primaryEarlierCues = cues
-        c.primaryEarlierLoadedKey = c.earlierFetchKey
-        if (cues.isEmpty()) {
-            c.playerNote = "Earlier timing couldn't " +
-                "read this subtitle file — subtitles " +
-                "stay on time"
-        }
-    }
-    c.primaryEarlierActive = c.subDelayMs < 0 &&
-        c.earlierFetchKey.isNotBlank() &&
-        c.primaryEarlierLoadedKey == c.earlierFetchKey &&
-        c.primaryEarlierCues.isNotEmpty()
-    LaunchedEffect(c.args.activeSourceKey) {
-        // Adopt a caller-side change (failover landed, or this
-        // core was reused for another episode/source); a switch
-        // made here updates both sides to the same key, so this
-        // never fights the local truth.
-        if (c.args.activeSourceKey != c.lastCallerSourceKey) {
-            c.lastCallerSourceKey = c.args.activeSourceKey
-            if (c.args.activeSourceKey != null) {
-                c.activeSourceKeyState = c.args.activeSourceKey
-            }
-        } else if (c.activeSourceKeyState == null) {
-            c.activeSourceKeyState = c.args.activeSourceKey
-        }
-    }
-    LaunchedEffect(Unit) {
-        var lastSeq = 0L
-        ExtensionBridge.lateArrivals.collect { arrival ->
-            if (arrival.seq <= lastSeq) return@collect
-            lastSeq = arrival.seq
-            if (arrival.atMs < c.playerOpenedAtMs - 1_000L) {
-                return@collect
-            }
-            // Arrival a breath before Stage 2 applies the
-            // link set: wait briefly for the serving
-            // identity instead of dropping it live (the
-            // parked copy still merges on a re-resolve).
-            var waits = 0
-            while ((c.loading || c.videos.isEmpty()) && waits < 5) {
-                kotlinx.coroutines.delay(2_000L)
-                waits++
-            }
-            if (c.args.localMode) {
-                return@collect
-            }
-            // Nothing playing yet is NOT a reason to
-            // drop an arrival (vanish fix): failed /
-            // pending servers must still be named and
-            // tappable in the Server tab. Identity is
-            // the pending identity (known during
-            // loading/failure), not only the serving
-            // identity (known only after success).
-            // Only the live-merge into a playing link
-            // set waits for videos below.
-            val arrivalKey =
-                "${arrival.sourceId}|${arrival.episodeUrl}"
-            val servingKey =
-                "${c.servingSourceId}|${c.servingEpisodeUrl}"
-            if (arrivalKey != servingKey &&
-                arrivalKey != c.pendingIdentityKey
-            ) {
-                return@collect
-            }
-            if (arrival.videos.isNotEmpty() &&
-                c.videos.isNotEmpty() && !c.loading
-            ) {
-                val baseUrl = (LoadedExtensions.byId(arrival.sourceId)
-                    as? eu.kanade.tachiyomi.animesource.online.AnimeHttpSource)
-                    ?.baseUrl
-                val incoming = arrival.videos.toLinks(
-                    baseUrl,
-                    PlaybackSettings.preferredSubType(c.context),
-                    // Typed hoster identity:
-                    // never discard which server (and
-                    // stated language) arrived.
-                    hoster = arrival.identity
-                ).links
-                // Same URL+quality returning with more
-                // track evidence merges in place — never
-                // a duplicate Quality row (stable identity
-                // excludes subtitle/audio evidence).
-                val (mergedRaw, freshIndices) =
-                    mergeIncomingLinks(c.videos, incoming)
-                // Drain origin stamped on the genuinely
-                // fresh rows, so first frame can name
-                // it honestly in Diagnostics.
-                val mergedLinks = mergedRaw.mapIndexed {
-                    i, link ->
-                    if (i in freshIndices &&
-                        !link.fromDrain
-                    ) {
-                        link.copy(fromDrain = true)
-                    } else {
-                        link
-                    }
-                }
-                val fresh = freshIndices.map {
-                    mergedLinks[it]
-                }
-                val evidenceChanged = mergedLinks != c.videos
-                if (fresh.isNotEmpty() || evidenceChanged) {
-                    val playingBefore = c.videos
-                        .getOrNull(c.currentIndex)
-                    val beforeSignature =
-                        c.subtitleSignature(playingBefore)
-                    val union = borrowSiblingSubtitles(
-                        mergedLinks, c.provenNoTextUrls()
-                    )
-                    c.videos = union
-                    val playingAfter = union
-                        .getOrNull(c.currentIndex)
-                    if (playingAfter != null &&
-                        playingAfter.url ==
-                        playingBefore?.url &&
-                        c.subtitleSignature(playingAfter) !=
-                        beforeSignature &&
-                        playingAfter.subtitleUrls.isNotEmpty() &&
-                        // Subtitle Off / hard: files ride
-                        // the link, no rebuild now.
-                        c.subPref != "off" &&
-                        !c.subtitleIntentOff() &&
-                        !playingAfter.hardSubbed &&
-                        playingAfter.subType != "hard"
-                    ) {
-                        c.subtitleReattachKey =
-                            playingAfter.url + "|" +
-                                c.subtitleSignature(playingAfter)
-                    }
-                    // This hoster answered: its own dropped
-                    // row leaves the Quality header — only
-                    // that row. Same-named language servers
-                    // (AniDB Japanese / English) keep theirs:
-                    // removal matches name AND plain label,
-                    // never the raw name alone.
-                    c.currentDroppedHosters =
-                        ExtensionBridge.droppedAfterArrivalSuccess(
-                            c.currentDroppedHosters,
-                            arrival.hosterName,
-                            arrival.displayName
-                        )
-                    // No toast for late servers (// ): they are in the Quality
-                    // panel when the viewer opens it.
-                }
-            }
-            if (arrival.dropped.isNotEmpty() &&
-                arrival.videos.isEmpty()
-            ) {
-                // Dedup by name + label (language) +
-                // reason/detail, never raw name alone:
-                // the second same-named language server's
-                // dropped row must be shown, not refused
-                // as a repeat of the first.
-                c.currentDroppedHosters =
-                    ExtensionBridge.mergeLateDropped(
-                        c.currentDroppedHosters, arrival.dropped
-                    )
-            }
-            // During the details fill every arrival
-            // ticks the frozen snapshot refresh
-            // (scroll-idle gated in the panel).
-            if (c.loadAllRunning) c.loadAllTick++
-            // Every arrival refreshes the union of
-            // pickable (pending + failed) servers.
-            c.pendingServerRows = c.unionPendingRows(
-                arrival.sourceId, arrival.episodeUrl,
-                ExtensionBridge.pendingServerRows(
-                    arrival.sourceId, arrival.episodeUrl
-                )
-            )
-        }
-    }
-    // Pending-server rows refresh: panel open, drain
-    // arrivals (videos/dropped change) and pick
-    // completion all re-read the bridge's pending set.
-    LaunchedEffect(
-        c.settingsOpen, c.settingsSection, c.sheetDoor,
-        c.servingSourceId, c.servingEpisodeUrl,
-        c.videos.size, c.currentDroppedHosters, c.pendingPickBusy
-    ) {
-        if (c.servingSourceId != 0L &&
-            c.servingEpisodeUrl.isNotBlank()
-        ) {
-            c.pendingServerRows = c.unionPendingRows(
-                c.servingSourceId, c.servingEpisodeUrl,
-                ExtensionBridge.pendingServerRows(
-                    c.servingSourceId, c.servingEpisodeUrl
-                )
-            )
-        }
-    }
-    // Quality-on-open (serial lazy extraction): the resolve
-    // extracted only the first answering server; the rest
-    // wait pending in the bridge. Opening Quality is the
-    // ask — extract them one by one behind the panel and
-    // merge each live through lateArrivals above. No-op
-    // when nothing is pending or a drain already runs.
-    // A fresh open starts on the door that was asked
-    // for; tab taps then move sheetDoor.
-    LaunchedEffect(c.settingsOpen, c.settingsSection) {
-        c.sheetDoor = c.settingsSection
-    }
-    LaunchedEffect(c.args.mediaId, c.args.episodeNumber) {
-        c.isFillerEpisode = false
-        val mid = c.args.mediaId ?: return@LaunchedEffect
-        if (mid <= 0) return@LaunchedEffect
-        val media = try {
-            AniListApi.mediaById(mid)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            null
-        } ?: return@LaunchedEffect
-        val fillers = com.xanyme.app.data.FillerGuide.load(c.context, media)
-        c.isFillerEpisode = c.args.episodeNumber in fillers
-    }
-    // Full screen mechanism (phone only — TV never sees
-    // the button and this effect never fires there): entering
-    // asks the activity for sensor landscape and hides the
-    // system bars (a swipe brings them back briefly); exiting
-    // returns to natural PORTRAIT and shows the bars again.
-    // The button is the mechanism (the word): rotation
-    // alone was "very bad".
-    // Portrait-return fix: exiting used to restore
-    // UNSPECIFIED, which is not a return at all — with
-    // auto-rotate off or no sensor event the phone stayed
-    // landscape and the whole app was stranded sideways
-    // (see playerOrientation). Portrait is the return; the
-    // fullscreen button is the way back to landscape.
-    val view = LocalView.current
-    c.view = view
-    LaunchedEffect(c.fullScreen) {
-        if (c.isTv) return@LaunchedEffect
-        PlayerFullscreenOwner.token = c.fullscreenToken
-        val activity = c.context.findActivity() ?: return@LaunchedEffect
-        // (user regression): 's plain SENSOR
-        // never turned the phone — held in portrait it stayed
-        // portrait, the video a strip over the poster art,
-        // and the toggle could not fix it (both states were
-        // portrait). Fullscreen IS sensor landscape (both
-        // landscape sides); entering again goes landscape
-        // again, every time.
-        playerOrientation(c.isTv, c.fullScreen)?.let {
-            activity.requestedOrientation = it
-        }
-        applyPlayerSystemBars(
-            activity, view,
-            hideBars = shouldHidePlayerSystemBars(
-                c.isTv, c.fullScreen, inPip
-            )
-        )
-    }
-    // Immersive return (user photo): pausing, leaving to
-    // another app / the background and coming back left
-    // the Android status bar sitting over the fullscreen
-    // video with no way to rid it — the system restores
-    // the bars while another window owns the screen, and
-    // the effect above never re-runs because fullScreen
-    // never changed. So coming back re-applies immersive
-    // on BOTH return signals: lifecycle ON_RESUME and
-    // window-focus gain (either alone can land before the
-    // window is really the viewer's again). Phone-only
-    // and fullscreen-only through the one gate: TV, PiP
-    // and the non-fullscreen player are never touched,
-    // so nobody is trapped without bars. Keyed on
-    // fullScreen/inPip so the listeners always read the
-    // current gate; registering while already resumed
-    // also re-applies once (back from PiP included),
-    // which is the same idempotent hide.
-    DisposableEffect(c.fullScreen, inPip) {
-        val activity = if (
-            shouldHidePlayerSystemBars(c.isTv, c.fullScreen, inPip)
-        ) {
-            c.context.findActivity()
-        } else {
-            null
-        }
-        val lifecycleOwner =
-            activity as? androidx.activity.ComponentActivity
-        val observer =
-            androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event ==
-                    androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
-                    activity != null
-                ) {
-                    applyPlayerSystemBars(
-                        activity, view, hideBars = true
-                    )
-                }
-            }
-        val focusListener =
-            android.view.ViewTreeObserver
-                .OnWindowFocusChangeListener { hasFocus ->
-                    if (hasFocus && activity != null) {
-                        applyPlayerSystemBars(
-                            activity, view, hideBars = true
-                        )
-                    }
-                }
-        lifecycleOwner?.lifecycle?.addObserver(observer)
-        if (activity != null) {
-            view.viewTreeObserver
-                .addOnWindowFocusChangeListener(focusListener)
-        }
-        onDispose {
-            lifecycleOwner?.lifecycle?.removeObserver(observer)
-            if (view.viewTreeObserver.isAlive) {
-                view.viewTreeObserver
-                    .removeOnWindowFocusChangeListener(
-                        focusListener
-                    )
-            }
-        }
-    }
-    // Leaving the player must never strand the phone sideways
-    // : the OWNING core restores orientation + bars on
-    // dispose, whatever state it leaves in (the old
-    // fullScreen-only guard left a stale user token behind
-    // after an exit-then-back). The restore is natural
-    // PORTRAIT, not the old UNSPECIFIED: unspecified left
-    // Details/Home landscape whenever auto-rotate was off or
-    // the sensor never fired (portrait-return fix).
-    // A non-user (the next episode's core already took over)
-    // touches nothing, so next-episode stays fullscreen.
-    // Cache care stands down while any player core is
-    // alive: automatic cleaning must
-    // never run during playback, phone or TV. Counter
-    // in CacheCare, so next-episode core overlap (new
-    // core composed before old disposes) stays covered.
-    DisposableEffect(Unit) {
-        com.xanyme.app.data.CacheCare.enterPlayback()
-        onDispose {
-            com.xanyme.app.data.CacheCare.exitPlayback()
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            if (!c.isTv &&
-                PlayerFullscreenOwner.token === c.fullscreenToken
-            ) {
-                PlayerFullscreenOwner.token = null
-                val activity = c.context.findActivity()
-                if (activity != null) {
-                    playerOrientation(
-                        c.isTv, fullScreen = false
-                    )?.let { activity.requestedOrientation = it }
-                    WindowInsetsControllerCompat(activity.window, view)
-                        .show(WindowInsetsCompat.Type.systemBars())
-                }
-            }
-        }
-    }
-    // The card is hidden AND its countdown paused while
-    // settings/episodes/sources is open — one Next surface
-    // at a time, and no auto-play firing under a panel.
-    c.nextCardEffective = c.nextCardVisible && !c.screenLocked && !inPip && !c.settingsOpen &&
-        !c.episodesOpen && !c.sourcesOpen
-    LaunchedEffect(c.nextCardVisible, c.nextCardStopped) {
-        if (!c.nextCardVisible || c.nextCardStopped) return@LaunchedEffect
-        c.nextFired = false
-        var remainingMs = 10_000L
-        var lastTick = android.os.SystemClock.uptimeMillis()
-        while (c.nextCardVisible && !c.nextCardStopped && remainingMs > 0L) {
-            kotlinx.coroutines.delay(100L)
-            val now = android.os.SystemClock.uptimeMillis()
-            if (c.nextCardEffective) remainingMs -= (now - lastTick)
-            lastTick = now
-            c.nextCountdown =
-                ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L).toInt()
-        }
-        if (c.nextCardVisible && !c.nextCardStopped &&
-            remainingMs <= 0L && !c.nextFired
-        ) {
-            c.nextFired = true
-            c.nextCardVisible = false
-            c.playerNote = "Next episode"
-            c.args.onNext?.invoke()
-        }
-    }
-    // Focus guarantee: whenever the card becomes
-    // effective — first show AND after a panel closes
-    // over it — Play holds focus (fresh review: panel
-    // close used to claim the seek bar under the card).
-    LaunchedEffect(c.nextCardEffective) {
-        if (c.isTv && c.nextCardEffective) c.nextPlayGate.claim(2_000L)
-    }
-    DisposableEffect(Unit) {
-        onDispose { c.stopLoadAllAndDrain() }
-    }
-
-    BackHandler { c.handlePlayerBack() }
-
-    // Picture in picture lifecycle:
-    // phone-only row (never on TV, even where a box declares
-    // the feature), panels closed + chrome hidden on enter,
-    // aspect from the actual video when known, and a plain
-    // line when the phone refuses. Mode changes arrive via
-    // MainActivity.onPictureInPictureModeChanged -> PipState.
-    LaunchedEffect(inPip) {
-        if (inPip) {
-            c.settingsOpen = false
-            c.sourcesOpen = false
-            c.episodesOpen = false
-            c.controlsVisible = false
-        } else {
-            // Back from PiP: controls up, panels stay closed.
-            c.controlsVisible = true
-        }
-    }
-    c.pipAction = if (
-        c.context.isTv() ||
-        !c.context.packageManager.hasSystemFeature(
-            android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
-        )
-    ) {
-        null
-    } else {
-        {
-            val activity = c.context as? android.app.Activity
-            // Close everything first so no panel/chrome is
-            // frozen into the small window.
-            c.settingsOpen = false
-            c.sourcesOpen = false
-            c.episodesOpen = false
-            c.controlsVisible = false
-            val videoSize = runCatching { c.exoPlayer.videoSize }.getOrNull()
-            val aspect = if (
-                videoSize != null && videoSize.width > 0 && videoSize.height > 0
-            ) {
-                // PiP accepts roughly 0.42..2.39; clamp.
-                val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat())
-                    .coerceIn(0.42f, 2.39f)
-                android.util.Rational((ratio * 1000).toInt(), 1000)
-            } else {
-                android.util.Rational(16, 9)
-            }
-            val entered = activity != null && runCatching {
-                activity.enterPictureInPictureMode(
-                    android.app.PictureInPictureParams.Builder()
-                        .setAspectRatio(aspect)
-                        .build()
-                )
-            }.getOrDefault(false)
-            if (!entered) {
-                c.controlsVisible = true
-                c.playerNote =
-                    "Picture in picture couldn't start on this phone."
-            }
-            Unit
-        }
-    }
-
-    // Brightness consumer: window attribute, restored
-    // to system when the player leaves. -1 = system brightness.
-    LaunchedEffect(c.brightness) {
-        val activity = c.context.findActivity() ?: return@LaunchedEffect
-        val attrs = activity.window.attributes
-        attrs.screenBrightness = if (c.brightness < 0) {
-            android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        } else {
-            c.brightness / 100f
-        }
-        activity.window.attributes = attrs
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            val activity = c.context.findActivity()
-            if (activity != null) {
-                val attrs = activity.window.attributes
-                attrs.screenBrightness =
-                    android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-                activity.window.attributes = attrs
-            }
-        }
-    }
-    // Keep-screen-on: while actually playing (or
-    // buffering toward play) the screen must not sleep
-    // mid-episode; paused, in PiP (the small window
-    // needs no wake lock on the main screen), or
-    // leaving the player clears it, so a paused player
-    // never holds the display awake. Buffering holds
-    // the flag only with play intent:
-    // pausing mid-buffer keeps STATE_BUFFERING, and
-    // buffering alone held the screen awake paused.
-    DisposableEffect(c.isPlaying, c.buffering, c.playIntent, inPip) {
-        val activity = c.context.findActivity()
-        if (activity != null) {
-            if ((c.isPlaying || (c.buffering && c.playIntent)) &&
-                !inPip
-            ) {
-                activity.window.addFlags(
-                    android.view.WindowManager.LayoutParams
-                        .FLAG_KEEP_SCREEN_ON
-                )
-            } else {
-                activity.window.clearFlags(
-                    android.view.WindowManager.LayoutParams
-                        .FLAG_KEEP_SCREEN_ON
-                )
-            }
-        }
-        onDispose {
-            c.context.findActivity()?.window?.clearFlags(
-                android.view.WindowManager.LayoutParams
-                    .FLAG_KEEP_SCREEN_ON
-            )
-        }
-    }
-    LaunchedEffect(Unit) { c.syncVolumeFromPhone(healZero = true) }
-    DisposableEffect(c.context) {
-        val observer = object :
-            android.database.ContentObserver(
-                android.os.Handler(
-                    android.os.Looper.getMainLooper()
-                )
-            ) {
-            override fun onChange(selfChange: Boolean) {
-                c.syncVolumeFromPhone()
-            }
-        }
-        runCatching {
-            c.context.contentResolver.registerContentObserver(
-                android.provider.Settings.System.CONTENT_URI,
-                true, observer
-            )
-        }
-        onDispose {
-            runCatching {
-                c.context.contentResolver
-                    .unregisterContentObserver(observer)
-            }
-        }
-    }
-    DisposableEffect(c.exoPlayer) {
-        // Capture THIS instance: on a decoder rebuild the
-        // dispose below must unhook the old player, not
-        // whichever instance the state holds by then.
-        val player = c.exoPlayer
-        val listener = object : Player.Listener {
-            override fun onAudioSessionIdChanged(
-                audioSessionId: Int
-            ) {
-                c.exoPlayer.volume = if (c.isFixedVolumeDevice()) {
-                    if (c.boostMb > 0) 1f else c.volumeLevel
-                } else 1f
-                c.attachVolumeBoost(audioSessionId)
-            }
-        }
-        player.addListener(listener)
-        // A rebuilt player may already carry a session;
-        // a fresh one reports 0 here and the listener
-        // above attaches when the real id lands.
-        c.attachVolumeBoost(player.audioSessionId)
-        onDispose {
-            player.removeListener(listener)
-            c.releaseVolumeEnhancer()
-        }
-    }
-    DisposableEffect(c.exoPlayer, c.statsHud) {
-        if (!c.statsHud) {
-            onDispose {}
-        } else {
-            val listener = object : androidx.media3.exoplayer.analytics.AnalyticsListener {
-                override fun onDroppedVideoFrames(
-                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                    droppedFrames: Int,
-                    elapsedMs: Long
-                ) {
-                    c.droppedFramesCount += droppedFrames
-                }
-
-                override fun onVideoDecoderInitialized(
-                    eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
-                    decoderName: String,
-                    initializedTimestampMs: Long,
-                    initializationDurationMs: Long
-                ) {
-                    c.activeVideoDecoder = decoderName
-                }
-            }
-            c.exoPlayer.addAnalyticsListener(listener)
-            onDispose { c.exoPlayer.removeAnalyticsListener(listener) }
-        }
-    }
-    // Background play consumer: ON (default, shipped
-    // behaviour) keeps audio going when the app leaves the
-    // screen; OFF pauses on stop. PiP never pauses.
-    DisposableEffect(c.backgroundPlay, inPip) {
-        val activity = c.context.findActivity()
-            as? androidx.activity.ComponentActivity
-        if (activity == null) {
-            onDispose {}
-        } else {
-            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP &&
-                    !c.backgroundPlay && !inPip
-                ) {
-                    c.exoPlayer.pause()
-                }
-            }
-            activity.lifecycle.addObserver(observer)
-            onDispose { activity.lifecycle.removeObserver(observer) }
-        }
-    }
-    // Sync flush on stop: leaving
-    // the player sends watched progress to both
-    // trackers from their own scopes — background play
-    // or not, PiP or not.
-    DisposableEffect(Unit) {
-        val activity = c.context.findActivity()
-            as? androidx.activity.ComponentActivity
-        if (activity == null) {
-            onDispose {}
-        } else {
-            val observer =
-                androidx.lifecycle.LifecycleEventObserver { _, event ->
-                    if (event ==
-                        androidx.lifecycle.Lifecycle.Event.ON_STOP
-                    ) {
-                        com.xanyme.app.data.AniListSync
-                            .flushPush(c.context)
-                        com.xanyme.app.data.MalSync
-                            .flushPush(c.context)
-                    }
-                }
-            activity.lifecycle.addObserver(observer)
-            onDispose {
-                activity.lifecycle.removeObserver(observer)
-            }
-        }
-    }
-    // Subtitle presentation consumer: Patch D's two-line
-    // cap on every cue, composed with the timing
-    // delay (cues shown LATER by the chosen delay) so the
-    // delay can never bypass the cap. PlayerView's own
-    // cue listener runs first (added when the view takes
-    // the player, in the AndroidView factory/update during
-    // composition apply); this one is added from the effect
-    // after apply, runs after it, and re-presents the cues
-    // capped — immediately, or cleared-then-delayed when a
-    // delay is chosen. Earlier-than-voice (negative,
-    // ) cannot ride this callback — the player
-    // never hands over future cues — so when the parsed
-    // selected-file road is active this listener
-    // suppresses onCues and presents the looked-ahead
-    // cue instead; embedded-only falls back to on-time
-    // presentation, told plainly, never faked as shifted.
-    // Ordinary cues pass through cappedSubtitleCues as the
-    // exact delivered objects; only a cue that would
-    // render past two lines is rebuilt.
-    DisposableEffect(
-        c.exoPlayer, c.subDelayMs, c.subSize,
-        c.primaryEarlierActive, c.primaryEarlierCues
-    ) {
-        val handler = android.os.Handler(
-            android.os.Looper.getMainLooper()
-        )
-        fun present(
-            cues: List<androidx.media3.common.text.Cue>
-        ) {
-            val view = c.subtitleViewRef ?: return
-            view.setCues(
-                cappedSubtitleCues(
-                    cues,
-                    view.width,
-                    view.height,
-                    view.paddingBottom,
-                    PlayerPrefs.subtitleTextSizeFraction(c.subSize)
-                )
-            )
-        }
-        fun presentEarlier() {
-            val text = secondaryCueAt(
-                c.primaryEarlierCues,
-                subtitleCueLookupPositionMs(
-                    c.exoPlayer.currentPosition
-                        .coerceAtLeast(0L),
-                    c.subDelayMs
-                )
-            )
-            present(
-                if (text.isNullOrBlank()) {
-                    emptyList()
-                } else {
-                    listOf(
-                        androidx.media3.common.text.Cue
-                            .Builder().setText(text)
-                            .build()
-                    )
-                }
-            )
-        }
-        val listener = object : Player.Listener {
-            override fun onCues(
-                cueGroup: androidx.media3.common.text.CueGroup
-            ) {
-                val cues = cueGroup.cues
-                handler.removeCallbacksAndMessages(null)
-                if (c.primaryEarlierActive) {
-                    // Suppress the on-time group; the
-                    // parsed road owns the picture.
-                    presentEarlier()
-                } else {
-                    // Parser already shifted cues by the
-                    // signed offset; present as-is, no
-                    // second presentation delay.
-                    present(cues)
-                }
-            }
-        }
-        c.exoPlayer.addListener(listener)
-        // A size/delay/player change while a cue is on
-        // screen re-presents it under the new rule at
-        // once, instead of waiting for the next cue group
-        // (the view may not exist yet on first composition
-        // — present then simply does nothing and the
-        // listener owns every cue that follows). The
-        // earlier road presents its looked-ahead cue,
-        // never the on-time group.
-        if (c.primaryEarlierActive) {
-            presentEarlier()
-        } else if (c.exoPlayer.currentCues.cues.isNotEmpty()) {
-            present(c.exoPlayer.currentCues.cues)
-        }
-        onDispose {
-            handler.removeCallbacksAndMessages(null)
-            c.exoPlayer.removeListener(listener)
-            // Switching timing/size (or leaving) must not
-            // leave the view cleared until the next cue
-            // group: re-show the current cues, capped.
-            // Leaving the earlier road re-shows on-time;
-            // entering it must not flash the on-time
-            // group (the new effect presents earlier).
-            if (!c.primaryEarlierActive) {
-                runCatching {
-                    present(c.exoPlayer.currentCues.cues)
-                }
-            }
-        }
-    }
-    // Earlier road render loop: onCues only
-    // fires at on-time cue boundaries, so the
-    // looked-ahead cue needs its own clock — 200 ms
-    // off the live position (seek/pause included),
-    // presenting through the same capped SubtitleView
-    // road so style, size and place never change.
-    LaunchedEffect(
-        c.primaryEarlierActive, c.primaryEarlierCues,
-        c.subDelayMs, c.subSize
-    ) {
-        if (!c.primaryEarlierActive) {
-            return@LaunchedEffect
-        }
-        var lastText: String? = null
-        var first = true
-        while (true) {
-            val text = secondaryCueAt(
-                c.primaryEarlierCues,
-                subtitleCueLookupPositionMs(
-                    c.exoPlayer.currentPosition
-                        .coerceAtLeast(0L),
-                    c.subDelayMs
-                )
-            )
-            if (first || text != lastText) {
-                first = false
-                lastText = text
-                val view = c.subtitleViewRef
-                if (view != null) {
-                    view.setCues(
-                        cappedSubtitleCues(
-                            if (text.isNullOrBlank()) {
-                                emptyList()
-                            } else {
-                                listOf(
-                                    androidx.media3.common
-                                        .text.Cue.Builder()
-                                        .setText(text)
-                                        .build()
-                                )
-                            },
-                            view.width, view.height,
-                            view.paddingBottom,
-                            PlayerPrefs
-                                .subtitleTextSizeFraction(
-                                    c.subSize
-                                )
-                        )
-                    )
-                }
-            }
-            delay(200L)
-        }
-    }
-
-    // Sleep timer expiry: while an end time is set, a
-    // once-a-second loop keeps the chrome's remaining-minutes
-    // line fresh; at zero it pauses playback, raises the plain
-    // note and brings the controls up so the paused state is
-    // never a silent black screen. Re-picking a duration restarts
-    // this effect on the new end time; Off nulls it and the loop
-    // simply never runs.
-    LaunchedEffect(c.sleepEndAtMs) {
-        val end = c.sleepEndAtMs ?: return@LaunchedEffect
-        while (true) {
-            val remaining = end - System.currentTimeMillis()
-            if (remaining <= 0L) {
-                c.exoPlayer.pause()
-                c.playerNote = "Sleep timer — playback paused"
-                c.controlsVisible = true
-                c.sleepEndAtMs = null
-                c.sleepRemainingMin = null
-                break
-            }
-            c.sleepRemainingMin = ((remaining + 59_999L) / 60_000L).toInt()
-            delay(1000L)
-        }
-    }
-
-    // Late donor re-attach: the
-    // playing link gained borrowed subtitle files from a
-    // drain arrival — rebuild its item at the SAME
-    // position and play state so the files ride now.
-    // No episode restart, no place move, borrowed
-    // headers ride through prepare's donor routing.
-    LaunchedEffect(c.subtitleReattachKey) {
-        val key = c.subtitleReattachKey
-        if (key.isBlank()) return@LaunchedEffect
-        val link = c.videos.getOrNull(c.currentIndex)
-            ?: return@LaunchedEffect
-        if (!key.startsWith(link.url + "|")) {
-            return@LaunchedEffect
-        }
-        if (link.subtitleUrls.isEmpty() ||
-            c.subPref == "off" || c.subtitleIntentOff() ||
-            link.hardSubbed || link.subType == "hard"
-        ) {
-            c.subtitleReattachKey = ""
-            return@LaunchedEffect
-        }
-        c.prepare(
-            link,
-            c.exoPlayer.currentPosition.coerceAtLeast(0L),
-            c.exoPlayer.playWhenReady,
-            reattachSubtitles = true
-        )
-        c.subtitleReattachKey = ""
-    }
-
-    val externalLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        // Result code is deliberately ignored: several
-        // players report CANCELED even after a full watch,
-        // and some report OK with no place. The extras are
-        // the evidence; no extras takes the ask path.
-        c.handleExternalReturn(result.data)
-    }
-    c.externalLauncher = externalLauncher
-
-    // Resolve-stage failover owed an external launch (see
-    // tryNextSource): perform it now that the launcher and
-    // the new link set both exist.
-    LaunchedEffect(c.externalLaunchPending) {
-        if (c.externalLaunchPending) {
-            c.externalLaunchPending = false
-            c.launchExternalPlayer(fromStart = true)
-        }
-    }
-
-    // Picker cancel asked from the back chain (declared
-    // before the picker functions): perform the restore.
-    LaunchedEffect(c.externalPickerCancelTick) {
-        if (c.externalPickerCancelTick > 0) {
-            c.cancelExternalPicker()
-        }
-    }
-
-    // The caller's source name arrives asynchronously (the AniList
-    // road observes it when the loader resolves); adopt it until a
-    // failover replaces it locally.
-    LaunchedEffect(c.args.sourceName) {
-        if (c.args.sourceName != null && c.activeSourceName == null) {
-            c.activeSourceName = c.args.sourceName
-        }
-    }
-    LaunchedEffect(c.args.mediaId, c.args.title) {
-        c.skipMalId = null
-        val mid = c.args.mediaId
-        if (mid != null && mid > 0) {
-            c.skipMalId = try {
-                AniListApi.mediaById(mid)?.idMal
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                null
-            }
-        }
-        if (c.skipMalId == null) {
-            val t = c.args.title.trim()
-            if (t.isNotEmpty()) {
-                val results = try {
-                    AniListApi.search(t, 1, 10).first
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t2: Throwable) {
-                    emptyList()
-                }
-                c.skipMalId = results.firstOrNull {
-                    it.title?.english.equals(t, ignoreCase = true) ||
-                        it.title?.romaji.equals(t, ignoreCase = true) ||
-                        it.title?.native.equals(t, ignoreCase = true)
-                }?.idMal
-            }
-        }
-    }
-    LaunchedEffect(c.skipMalId, c.args.episodeNumber, c.durationMs) {
-        val malId = c.skipMalId ?: return@LaunchedEffect
-        // The duration gate (break 1): no fetch until the real
-        // duration exists. durationMs lands once per stream, so
-        // this fires the fetch exactly when it first becomes
-        // known; the key guard keeps later ticks from refiring.
-        if (c.durationMs <= 0L) return@LaunchedEffect
-        // : the key carries a 5-second duration bucket.
-        // A source/quality switch can change the cut (preview
-        // or not) and its duration; the old mal:episode key
-        // never refetched, so the first cut's timestamps were
-        // matched against the new cut and Skip landed mid-song.
-        // The old raw stays until the new answer lands (the
-        // match gate re-checks it against the new duration).
-        val key = "$malId:${c.args.episodeNumber}:${c.durationMs / 5000L}"
-        if (c.skipFetchedKey == key) return@LaunchedEffect
-        c.skipFetchedKey = key
-        when (val out = com.xanyme.app.data.SkipTimes.fetch(malId, c.args.episodeNumber, c.durationMs / 1000.0)) {
-            is com.xanyme.app.data.SkipTimes.Fetch.Found -> {
-                c.skipRaw = out.raw
-                com.xanyme.app.data.Diagnostics.record(
-                    c.args.db, "AniSkip", malId.toString(), "Skip times",
-                    "Skip times: found ${out.raw.size} for episode ${c.args.episodeNumber}",
-                    "AniSkip returned ${out.raw.size} interval(s) for MAL $malId episode ${c.args.episodeNumber}; " +
-                        "each is length-matched against the real stream duration before any button shows."
-                )
-            }
-            com.xanyme.app.data.SkipTimes.Fetch.None -> {
-                c.skipRaw = emptyList()
-                com.xanyme.app.data.Diagnostics.record(
-                    c.args.db, "AniSkip", malId.toString(), "Skip times",
-                    "Skip times: none for episode ${c.args.episodeNumber}",
-                    "AniSkip has no community skip times for MAL $malId episode ${c.args.episodeNumber}."
-                )
-            }
-            com.xanyme.app.data.SkipTimes.Fetch.Unreachable ->
-                com.xanyme.app.data.Diagnostics.record(
-                    c.args.db, "AniSkip", malId.toString(), "Skip times",
-                    "Skip times: couldn't reach the service",
-                    "The AniSkip lookup for MAL $malId episode ${c.args.episodeNumber} failed or timed out; playback is unaffected."
-                )
-        }
-    }
-
-    DisposableEffect(Unit) {
-        val listener = object : Player.Listener {
-            override fun onPlayWhenReadyChanged(
-                playWhenReady: Boolean,
-                reason: Int
-            ) {
-                c.playIntent = playWhenReady
-                // Explicit viewer pause/play only.
-                if (reason ==
-                    androidx.media3.common.Player
-                        .PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
-                ) {
-                    c.explicitUserPaused = !playWhenReady
-                }
-            }
-
-            override fun onIsPlayingChanged(playing: Boolean) {
-                c.isPlaying = playing
-                if (playing) c.externalParked = false
-                if (!playing) {
-                    val pos = c.exoPlayer.currentPosition.coerceAtLeast(0L)
-                    val dur = c.exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
-                    c.scope.launch { c.persist(pos, dur) }
-                }
-            }
-
-            override fun onCues(
-                cueGroup: androidx.media3.common.text.CueGroup
-            ) {
-                // Cue check: any real cue
-                // clears the selected track forever — the
-                // heal only ever fires on zero cues.
-                if (cueGroup.cues.isNotEmpty()) {
-                    playerTextTracks(c.tracks)
-                        .firstOrNull { it.selected }
-                        ?.let { selectedTrack ->
-                            if (c.cueSeenTrackKey != selectedTrack.key) {
-                                c.cueSeenTrackKey = selectedTrack.key
-                                // Proven check: this server's
-                                // language actually produced
-                                // cues — Quality may say so.
-                                c.videos.getOrNull(c.currentIndex)
-                                    ?.let { link ->
-                                        c.recordSubtitleProof(
-                                            link,
-                                            c.currentEffectiveSubType(
-                                                link, c.tracks
-                                            ),
-                                            selectedTrack
-                                                .languageName ?: "",
-                                            "proven"
-                                        )
-                                        if (selectedTrack.external) {
-                                            val extIdx =
-                                                selectedTrack.format.id
-                                                    ?.removePrefix(
-                                                        "external:"
-                                                    )
-                                                    ?.toIntOrNull()
-                                            if (extIdx != null) {
-                                                c.subtitleFormatProvedKeys =
-                                                    c.subtitleFormatProvedKeys +
-                                                        "${link.url}|$extIdx"
-                                            }
-                                        }
-                                    }
-                            }
-                        }
-                }
-            }
-
-            override fun onTracksChanged(newTracks: Tracks) {
-                c.tracks = newTracks
-                // The persisted subtitle choice applies once per
-                // prepared item AND per text-track set
-                // (prepare resets the key;: a dub
-                // stream whose text rendition lands in a later
-                // Tracks update re-applies instead of staying
-                // subtitle-less — see subtitleApplyKey).
-                val link = c.videos.getOrNull(c.currentIndex)
-                val itemKey = link?.let { "${it.url}#${c.currentIndex}" }
-                val subKey = c.subtitleApplyKey(link, c.currentIndex, newTracks)
-                val noTextSelected = newTracks.groups
-                    .filter { it.type == C.TRACK_TYPE_TEXT }
-                    .none { g ->
-                        (0 until g.length).any { g.isTrackSelected(it) }
-                    }
-                if (subKey != null && (c.appliedSubPrefKey != subKey ||
-                    (noTextSelected && c.subPref != "off" &&
-                        // Effective-hard suppression, the
-                        // same truth applySubtitlePref reads.
-                        (link == null ||
-                            c.currentEffectiveSubType(
-                                link, newTracks
-                            ) != "hard") &&
-                        newTracks.groups.any { g ->
-                            g.type == C.TRACK_TYPE_TEXT &&
-                                (0 until g.length).any {
-                                    g.isTrackSupported(it)
-                                }
-                        }))
-                ) {
-                    if (c.appliedSubPrefKey == subKey) {
-                        c.subHealAttempts++
-                    } else {
-                        c.subHealAttempts = 0
-                    }
-                    c.appliedSubPrefKey = subKey
-                    c.applySubtitlePref(newTracks)
-                }
-                // Text tracks per play in Diagnostics (row
-                // 128): recorded from the stream's own list,
-                // before and after the preference lands.
-                c.recordTextTracks(newTracks, link)
-                // Fast stated-subtitle-file check (content
-                // sniff / dead-file fallback); once per file,
-                // Off/hard never check.
-                link?.let { c.maybeSniffSubtitleFile(it, newTracks) }
-                // Explicit audio selection: if the track
-                // selector left NOTHING selected in the audio
-                // groups — a heuristic miss some muxes trigger —
-                // pin the first track of the first audio group
-                // ourselves instead of playing in silence. Runs
-                // once per prepared item; a viewer's own pick in
-                // the settings sheet (an override) is respected
-                // because a selected track then exists.
-                // Tracks unconditional, preferred waits
-                // briefly: re-apply when the audio
-                // rendition set grows (a preferred/memory
-                // language landing in a later Tracks
-                // update still wins); empty groups never
-                // mark applied.
-                val audioGroupsNow = newTracks.groups
-                    .filter { it.type == C.TRACK_TYPE_AUDIO }
-                // The key carries label + support, not
-                // language alone: a same-language set
-                // that gains a supported track (or loses
-                // one) is a new set and re-applies.
-                val audioKey = itemKey?.let {
-                    it + "|intent:" + c.audioIntentRevision +
-                        "|" + audioGroupsNow.joinToString(",") { g ->
-                        g.mediaTrackGroup.id + ":" + (0 until g.length).joinToString("/") { t ->
-                            val fmt = g.getTrackFormat(t)
-                            (fmt.language ?: "") + ":" +
-                                (fmt.label ?: "") +
-                                if (g.isTrackSupported(t)) {
-                                    "+"
-                                } else {
-                                    "-"
-                                }
-                        }
-                    }
-                }
-                if (audioKey != null &&
-                    audioGroupsNow.isNotEmpty() &&
-                    c.appliedAudioKey != audioKey
-                ) {
-                    // NOT claimed here: the key is claimed
-                    // at the end only when a supported
-                    // audio track is actually selected.
-                    // Claiming on the first Tracks update
-                    // locked in silence when that update's
-                    // tracks were unsupported/unselected
-                    // and no later update could heal it.
-                    var audioOverrideApplied = false
-                    var audioRepreparing = false
-                    val audioGroups = audioGroupsNow
-                    // Per-show audio memory
-                    // applies before the pin-first heuristic: the
-                    // viewer's remembered choice for THIS show wins.
-                    // "ext:<lang>" re-picks the separate-file audio
-                    // by language; "lang:<code>" overrides to the
-                    // embedded track of that language; "orig" is
-                    // the video's own audio (nothing to do).
-                    val explicitServerSwitch = c.typedAudioIntent is AudioIntent.ExplicitDub ||
-                        c.typedAudioIntent is AudioIntent.ExplicitSub
-                    val audioMemory = if (explicitServerSwitch || c.manualAudioThisSession) null
-                        else c.showAudioKey?.let { c.prefs.getString(it, null) }
-                    var memoryApplied = false
-                    var memorySelectedLang: String? = null
-                    if (audioMemory != null && audioMemory != "orig") {
-                        if (audioMemory.startsWith("ext:") && link != null) {
-                            val lang = audioMemory.removePrefix("ext:")
-                            val idx = link.audioUrls.indexOfFirst { languageMatches(lang, it.first) }
-                            if (idx >= 0 && c.audioPick != idx) {
-                                c.audioPick = idx
-                                c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-                                audioRepreparing = true
-                                c.prepare(link, maxOf(c.exoPlayer.currentPosition.coerceAtLeast(0L), c.pendingSeekMs), c.exoPlayer.playWhenReady)
-                                memoryApplied = true
-                                memorySelectedLang = lang
-                            } else if (idx >= 0) {
-                                memoryApplied = true
-                                memorySelectedLang = lang
-                            }
-                        } else if (audioMemory.startsWith("lang:")) {
-                            val lang = audioMemory.removePrefix("lang:")
-                            for (g in audioGroups) {
-                                var hit = -1
-                                for (t in 0 until g.length) {
-                                    val fmt = g.getTrackFormat(t)
-                                    // Supported only: pinning an
-                                    // unsupported remembered track
-                                    // is silence with a claim on
-                                    // it; fall through to the
-                                    // never-silent pin instead.
-                                    if (g.isTrackSupported(t) && (languageMatches(lang, fmt.language) || languageMatches(lang, fmt.label))) {
-                                        hit = t
-                                        break
-                                    }
-                                }
-                                if (hit >= 0) {
-                                    c.exoPlayer.trackSelectionParameters =
-                                        c.exoPlayer.trackSelectionParameters.buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                            .setOverrideForType(
-                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
-                                            )
-                                            .build()
-                                    audioOverrideApplied = true
-                                    memoryApplied = true
-                                    memorySelectedLang = lang
-                                    break
-                                }
-                            }
-                        }
-                    }
-                    // Preferred audio language: only
-                    // when this show has NO audio memory at all —
-                    // a stored choice for the show (even "orig")
-                    // outranks the Settings preference outright.
-                    // The source's separate dub files are matched
-                    // by the language the source itself named;
-                    // embedded tracks by their declared language
-                    // or label. No match → the heuristic below,
-                    // unchanged. A merged dub that turns out
-                    // unplayable still falls back to the video's
-                    // own audio on its own (the machinery),
-                    // so preferring a dub at start is safe.
-                    var prefApplied = false
-                    var prefSelectedLang: String? = null
-                    // The intent's recorded audio is per-show
-                    // memory too: it leads when the per-show
-                    // key has none, and a remembered "orig"
-                    // blocks the Settings preference outright
-                    // (failover/FORCE_HLS re-prepares land
-                    // here and must re-apply, never erase).
-                    val wantedAudioLang =
-                        wantedAudioLanguage(
-                            c.manualAudioThisSession,
-                            c.manualAudioLang,
-                            c.playbackIntent?.audioLang,
-                            c.prefAudioLang,
-                            c.typedAudioIntent
-                        )
-                    if (!memoryApplied &&
-                        (audioMemory == null ||
-                            c.manualAudioThisSession) &&
-                        wantedAudioLang.isNotBlank() &&
-                        link != null
-                    ) {
-                        val extIdx = link.audioUrls
-                            .indexOfFirst { languageMatches(wantedAudioLang, it.first) }
-                        if (extIdx >= 0) {
-                            if (c.audioPick != extIdx) {
-                                c.audioPick = extIdx
-                                c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-                                audioRepreparing = true
-                                c.prepare(link, maxOf(c.exoPlayer.currentPosition.coerceAtLeast(0L), c.pendingSeekMs), c.exoPlayer.playWhenReady)
-                            }
-                            prefApplied = true
-                            prefSelectedLang =
-                                link.audioUrls[extIdx].first
-                        } else {
-                            for (g in audioGroups) {
-                                var hit = -1
-                                for (t in 0 until g.length) {
-                                    val fmt = g.getTrackFormat(t)
-                                    // Supported only, as memory
-                                    // above: an unsupported
-                                    // preferred track must not
-                                    // claim the item silent.
-                                    if (g.isTrackSupported(t) &&
-                                        (languageMatches(wantedAudioLang, fmt.language) ||
-                                            languageMatches(wantedAudioLang, fmt.label))
-                                    ) {
-                                        hit = t
-                                        break
-                                    }
-                                }
-                                if (hit >= 0) {
-                                    c.exoPlayer.trackSelectionParameters =
-                                        c.exoPlayer.trackSelectionParameters.buildUpon()
-                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                            .setOverrideForType(
-                                                TrackSelectionOverride(g.mediaTrackGroup, listOf(hit))
-                                            )
-                                            .build()
-                                    audioOverrideApplied = true
-                                    prefApplied = true
-                                    prefSelectedLang =
-                                        g.getTrackFormat(hit).language
-                                            ?: g.getTrackFormat(hit).label
-                                    break
-                                }
-                            }
-                        }
-                    }
-                    // Manual "original" re-apply (second-
-                    // review P2): after a reattach the
-                    // stale override is cleared, so pin
-                    // the original embedded track by name
-                    // again — the selector's auto pick
-                    // must not land on a dub the viewer
-                    // already refused by hand.
-                    if (!memoryApplied && !prefApplied &&
-                        c.manualAudioThisSession &&
-                        c.manualAudioLang == "orig" &&
-                        c.audioPick < 0
-                    ) {
-                        val embedded = mutableListOf<
-                            Triple<Tracks.Group, Int, String>>()
-                        var selectedPos = -1
-                        for (g in audioGroups) {
-                            for (t in 0 until g.length) {
-                                if (!g.isTrackSupported(t)) {
-                                    continue
-                                }
-                                val fmt = g.getTrackFormat(t)
-                                if (g.isTrackSelected(t)) {
-                                    selectedPos = embedded.size
-                                }
-                                embedded += Triple(
-                                    g, t,
-                                    listOfNotNull(
-                                        fmt.language, fmt.label
-                                    ).joinToString(" ")
-                                )
-                            }
-                        }
-                        val pos = originalAudioPickIndex(
-                            embedded.map { it.third }
-                        )
-                        if (pos >= 0 && pos != selectedPos) {
-                            val (g, t, _) = embedded[pos]
-                            audioOverrideApplied = true
-                            c.exoPlayer.trackSelectionParameters =
-                                c.exoPlayer
-                                    .trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(
-                                        C.TRACK_TYPE_AUDIO, false
-                                    )
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(
-                                            g.mediaTrackGroup,
-                                            listOf(t)
-                                        )
-                                    )
-                                    .build()
-                        }
-                    }
-                    // Server-label intent (fresh-review fix,
-                    // label = playback): a picked Dub server
-                    // plays its dub track, a picked Soft/Hard
-                    // server returns to the original audio.
-                    // Precedence: a manual Audio-menu pick
-                    // this session and per-show memory /
-                    // preferred language win over the
-                    // Soft/Hard return; an explicit Dub pick
-                    // still beats an "orig" memory. Consumed
-                    // once per prepared item; re-prepare paths
-                    // clear it first so it can never loop.
-                    var intentApplied = false
-                    val intent = c.serverAudioIntent
-                    if (intent != null && link != null) {
-                        val embedded = mutableListOf<
-                            Triple<Tracks.Group, Int, String>>()
-                        val embeddedSelected = mutableSetOf<Int>()
-                        for (g in audioGroups) {
-                            for (t in 0 until g.length) {
-                                if (!g.isTrackSupported(t)) continue
-                                val fmt = g.getTrackFormat(t)
-                                if (g.isTrackSelected(t)) {
-                                    embeddedSelected += embedded.size
-                                }
-                                embedded += Triple(
-                                    g, t,
-                                    listOfNotNull(fmt.language, fmt.label)
-                                        .joinToString(" ")
-                                )
-                            }
-                        }
-                        fun overrideEmbedded(pos: Int) {
-                            val (g, t, _) = embedded[pos]
-                            audioOverrideApplied = true
-                            c.exoPlayer.trackSelectionParameters =
-                                c.exoPlayer.trackSelectionParameters
-                                    .buildUpon()
-                                    .setTrackTypeDisabled(
-                                        C.TRACK_TYPE_AUDIO, false
-                                    )
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(
-                                            g.mediaTrackGroup, listOf(t)
-                                        )
-                                    )
-                                    .build()
-                        }
-                        val preferredLangs = listOfNotNull(
-                            c.manualAudioLang?.takeIf { it != "orig" },
-                            audioMemory
-                                ?.removePrefix("ext:")
-                                ?.removePrefix("lang:")
-                                ?.takeIf {
-                                    it.isNotBlank() && it != "orig"
-                                },
-                            c.prefAudioLang.takeIf { it.isNotBlank() }
-                        )
-                        val memoryOrPrefLang =
-                            memorySelectedLang ?: prefSelectedLang
-                        val memoryOrPrefIsDub = memoryOrPrefLang
-                            ?.let { audioTrackIsDub(it) } == true
-                        when (intent) {
-                            "dub" -> {
-                                val extDubPlaying = c.audioPick >= 0 &&
-                                    link.audioUrls
-                                        .getOrNull(c.audioPick)
-                                        ?.let { audioTrackIsDub(it.first) } ==
-                                    true
-                                if (extDubPlaying || memoryOrPrefIsDub) {
-                                    intentApplied = true
-                                } else {
-                                    val extIdx = dubAudioPickIndex(
-                                        link.audioUrls.map { it.first },
-                                        preferredLangs
-                                    )
-                                    if (extIdx >= 0) {
-                                        if (c.audioPick != extIdx) {
-                                            c.audioPick = extIdx
-                                            c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-                                            c.serverAudioIntent = null
-                                            audioRepreparing = true
-                                            c.prepare(
-                                                link,
-                                                maxOf(
-                                                    c.exoPlayer
-                                                        .currentPosition
-                                                        .coerceAtLeast(0L),
-                                                    c.pendingSeekMs
-                                                ),
-                                                c.exoPlayer.playWhenReady
-                                            )
-                                        }
-                                        intentApplied = true
-                                    } else {
-                                        val pos = dubAudioPickIndex(
-                                            embedded.map { it.third },
-                                            preferredLangs
-                                        )
-                                        if (pos >= 0) {
-                                            overrideEmbedded(pos)
-                                            intentApplied = true
-                                        }
-                                    }
-                                }
-                            }
-                            "original" -> when {
-                                c.manualAudioThisSession -> {
-                                    val manual = c.manualAudioLang
-                                    if (manual != null &&
-                                        manual != "orig" &&
-                                        c.audioPick < 0
-                                    ) {
-                                        val pos = embedded
-                                            .indexOfFirst {
-                                                languageMatches(
-                                                    manual, it.third
-                                                )
-                                            }
-                                        if (pos >= 0) {
-                                            overrideEmbedded(pos)
-                                            intentApplied = true
-                                        }
-                                    } else if (manual == "orig") {
-                                        val pos =
-                                            originalAudioPickIndex(
-                                                embedded.map { it.third }
-                                            )
-                                        if (pos >= 0) {
-                                            overrideEmbedded(pos)
-                                            intentApplied = true
-                                        }
-                                    } else {
-                                        // Manual separate-file dub
-                                        // preserved by language at
-                                        // pick time.
-                                        intentApplied = c.audioPick >= 0
-                                    }
-                                }
-                                memoryApplied || prefApplied -> {
-                                    // Per-show memory / preferred
-                                    // language wins over the
-                                    // Soft/Hard return.
-                                    intentApplied = true
-                                }
-                                c.audioPick >= 0 && embedded.size > 1 -> {
-                                    c.audioPick = -1
-                                    c.serverAudioIntent = null
-                                    audioRepreparing = true
-                                    c.prepare(
-                                        link,
-                                        maxOf(
-                                            c.exoPlayer.currentPosition
-                                                .coerceAtLeast(0L),
-                                            c.pendingSeekMs
-                                        ),
-                                        c.exoPlayer.playWhenReady
-                                    )
-                                    intentApplied = true
-                                }
-                                c.audioPick >= 0 -> {
-                                    // Separate audio is the only
-                                    // audio: keep it, never silent.
-                                    intentApplied = true
-                                }
-                                else -> {
-                                    // Selector landed on a dub
-                                    // track by default: return
-                                    // to the named original.
-                                    val pos = originalAudioPickIndex(
-                                        embedded.map { it.third }
-                                    )
-                                    val selectedIsDub =
-                                        embeddedSelected.any {
-                                            audioTrackIsDub(
-                                                embedded[it].third
-                                            )
-                                        }
-                                    if (pos >= 0 && selectedIsDub) {
-                                        overrideEmbedded(pos)
-                                        intentApplied = true
-                                    }
-                                }
-                            }
-                        }
-                        if (c.serverAudioIntent == intent) {
-                            c.serverAudioIntent = null
-                        }
-                    }
-                    // Exactly one sound at start (// AnimeX/AniSnatch): none selected
-                    // pins the first supported track —
-                    // never silence, whatever memory /
-                    // preference / intent applied — and
-                    // several selected (merged separate
-                    // audio beside the video's own)
-                    // collapses to one, the picked
-                    // separate file winning when merged.
-                    val selectedAudio = mutableListOf<
-                        Pair<Tracks.Group, Int>>()
-                    for (g in audioGroups) {
-                        for (t in 0 until g.length) {
-                            if (g.isTrackSelected(t)) {
-                                selectedAudio += g to t
-                            }
-                        }
-                    }
-                    // Never silent: no SUPPORTED track
-                    // selected (none selected, or only an
-                    // unsupported one) pins the first
-                    // supported track. This includes the
-                    // merged-separate-file shape
-                    // (audioPick >= 0) when the merged
-                    // track is absent/unsupported in this
-                    // item — the old audioPick gate assumed
-                    // the merged file would land and left
-                    // those servers silent. Gated strictly
-                    // behind nothing-supported-selected,
-                    // and never over an override or a
-                    // re-prepare this same pass just made
-                    // (memory / preference / Dub intent /
-                    // manual original all land first; the
-                    // next Tracks update then claims).
-                    val supportedSelected = selectedAudio
-                        .any { (g, t) -> g.isTrackSupported(t) }
-                    if (!supportedSelected &&
-                        !audioOverrideApplied &&
-                        !audioRepreparing
-                    ) {
-                        // A merged separate file that DID
-                        // land supported (just unselected)
-                        // wins the pin by its language —
-                        // Dub intent is never traded for
-                        // the embedded track when the dub
-                        // itself can play.
-                        val mergedLang = if (c.audioPick >= 0) {
-                            link?.audioUrls
-                                ?.getOrNull(c.audioPick)?.first
-                        } else {
-                            null
-                        }
-                        val supportedTracks = audioGroups
-                            .flatMap { g ->
-                                (0 until g.length)
-                                    .filter {
-                                        g.isTrackSupported(it)
-                                    }.map { g to it }
-                            }
-                        val firstSupported = supportedTracks
-                            .firstOrNull { (g, t) ->
-                                mergedLang != null &&
-                                    (languageMatches(
-                                        mergedLang,
-                                        g.getTrackFormat(t)
-                                            .language
-                                    ) || languageMatches(
-                                        mergedLang,
-                                        g.getTrackFormat(t).label
-                                    ))
-                            } ?: supportedTracks.firstOrNull()
-                        if (firstSupported != null) {
-                            c.exoPlayer.trackSelectionParameters =
-                                c.exoPlayer.trackSelectionParameters.buildUpon()
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                    .setOverrideForType(
-                                        TrackSelectionOverride(
-                                            firstSupported.first.mediaTrackGroup,
-                                            listOf(firstSupported.second)
-                                        )
-                                    )
-                                    .build()
-                            val pinnedMerged = mergedLang !=
-                                null && (languageMatches(
-                                    mergedLang,
-                                    firstSupported.first
-                                        .getTrackFormat(
-                                            firstSupported.second
-                                        ).language
-                                ) || languageMatches(
-                                    mergedLang,
-                                    firstSupported.first
-                                        .getTrackFormat(
-                                            firstSupported.second
-                                        ).label
-                                ))
-                            if (c.audioPick >= 0 &&
-                                !pinnedMerged
-                            ) {
-                                c.playerNote =
-                                    "That audio didn't load — " +
-                                        "playing the video's " +
-                                        "own audio"
-                            }
-                        }
-                    } else if (selectedAudio.size > 1) {
-                        val mergedLang = if (c.audioPick >= 0) {
-                            link?.audioUrls
-                                ?.getOrNull(c.audioPick)?.first
-                        } else {
-                            null
-                        }
-                        val keep = selectedAudio
-                            .firstOrNull { (g, t) ->
-                                g.isTrackSupported(t) &&
-                                    mergedLang != null &&
-                                    (languageMatches(
-                                        mergedLang,
-                                        g.getTrackFormat(t).language
-                                    ) || languageMatches(
-                                        mergedLang,
-                                        g.getTrackFormat(t).label
-                                    ))
-                            } ?: selectedAudio.firstOrNull {
-                                (g, t) -> g.isTrackSupported(t)
-                            } ?: selectedAudio.first()
-                        c.exoPlayer.trackSelectionParameters =
-                            c.exoPlayer.trackSelectionParameters.buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
-                                .setOverrideForType(
-                                    TrackSelectionOverride(
-                                        keep.first.mediaTrackGroup,
-                                        listOf(keep.second)
-                                    )
-                                )
-                                .build()
-                    }
-                    // Claim only on a supported selected
-                    // track in THIS snapshot. A pin /
-                    // override / re-prepare above lands
-                    // in the next Tracks update, which
-                    // re-runs this block and claims then;
-                    // an unsupported-only set stays
-                    // unclaimed so a later supported
-                    // arrival can still heal it.
-                    // A re-prepare this pass reset the
-                    // key for the NEW item — never
-                    // re-claim the old item's key over
-                    // it, or the merged item's own
-                    // application would be skipped.
-                    if (supportedSelected &&
-                        !audioRepreparing
-                    ) {
-                        c.appliedAudioKey = audioKey
-                    }
-                }
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                // A deliberate seek is the new truth
-                // (P0, ): seeking back — while a
-                // resume seek is pending OR long after
-                // it landed — updates the carried place
-                // and the paused display at once, so
-                // neither the ticker nor an external
-                // handoff can undo the viewer's seek
-                // with the old carried place.
-                if (reason ==
-                    Player.DISCONTINUITY_REASON_SEEK
-                ) {
-                    if (c.pendingSeekMs > 0L &&
-                        kotlin.math.abs(
-                            newPosition.positionMs -
-                                c.pendingSeekMs
-                        ) > 2_000L
-                    ) {
-                        c.pendingSeekMs = 0L
-                    }
-                    c.carriedPlaceMs =
-                        newPosition.positionMs
-                            .coerceAtLeast(0L)
-                    c.positionMs = c.carriedPlaceMs
-                }
-            }
-
-            override fun onRenderedFirstFrame() {
-                // Patch B: the picture actually arrived —
-                // clear the black-stream watchdog and
-                // record prepare->first-frame + buffering
-                // ms in Diagnostics (evidence for any
-                // future cap talk; caps unchanged).
-                if (c.firstFrameRendered) return
-                c.firstFrameRendered = true
-                if (c.manualPickLabel.isNotBlank()) {
-                    val playingLink =
-                        c.videos.getOrNull(c.currentIndex)
-                    c.pickOutcome = if (playingLink != null &&
-                        playingLink.url == c.manualPickUrl
-                    ) {
-                        "Playing " + c.manualPickLabel
-                    } else {
-                        // Failover landed elsewhere:
-                        // say so, never claim the
-                        // tapped server played.
-                        c.manualPickLabel +
-                            " didn't play — switched " +
-                            "to another server"
-                    }
-                    c.manualPickLabel = ""
-                    c.manualPickUrl = ""
-                }
-                c.watchdogState = c.watchdogState.onFirstFrame(
-                    android.os.SystemClock.elapsedRealtime(),
-                    c.exoPlayer.currentPosition.coerceAtLeast(0L))
-                // Engine signal: first frame
-                // with its buffered-ahead media releases
-                // the behind-playback drain early and
-                // closes the play-attempt record.
-                if (!c.args.localMode &&
-                    c.servingSourceId != 0L &&
-                    c.servingEpisodeUrl.isNotBlank()
-                ) {
-                    val playingLink =
-                        c.videos.getOrNull(c.currentIndex)
-                    ExtensionBridge.noteFirstFrame(
-                        c.servingSourceId,
-                        c.servingEpisodeUrl,
-                        bufferedAheadMs = (
-                            c.exoPlayer.bufferedPosition -
-                                c.exoPlayer.currentPosition
-                            ).coerceAtLeast(0L),
-                        serverLabel = playingLink?.let {
-                            videoLinkServerName(it)
-                                .ifBlank { it.hoster.name }
-                        }.orEmpty(),
-                        height = playingLink
-                            ?.masterPinHeight
-                            ?: playingLink?.let {
-                                videoLinkResolution(it)
-                            },
-                        fromDrain = playingLink
-                            ?.fromDrain == true,
-                        slotId = playingLink?.hoster
-                            ?.slotId.orEmpty()
-                    )
-                }
-                // Patch A: successful play — persist the
-                // last-played identity for instant Resume.
-                c.recordLastPlayedOnFirstFrame()
-                val nowMs =
-                    android.os.SystemClock.elapsedRealtime()
-                val prepareToFirstFrameMs =
-                    if (c.firstFramePrepareAtMs > 0L) {
-                        nowMs - c.firstFramePrepareAtMs
-                    } else {
-                        -1L
-                    }
-                val bufferingMs = c.bufferingAccumMs +
-                    if (c.bufferingSinceMs > 0L) {
-                        nowMs - c.bufferingSinceMs
-                    } else {
-                        0L
-                    }
-                c.scope.launch {
-                    com.xanyme.app.data.Diagnostics.record(
-                        c.args.db,
-                        c.activeSourceName ?: "Unknown source",
-                        "",
-                        "Playing the stream",
-                        "First frame rendered",
-                        "prepare->first-frame " +
-                            "${prepareToFirstFrameMs}ms, " +
-                            "buffering ${bufferingMs}ms"
-                    )
-                }
-            }
-
-            override fun onPlaybackStateChanged(state: Int) {
-                // Patch B buffering evidence: accumulate
-                // STATE_BUFFERING spans since prepare.
-                val bufferingNow =
-                    state == Player.STATE_BUFFERING
-                if (bufferingNow && c.bufferingSinceMs == 0L) {
-                    c.bufferingSinceMs =
-                        android.os.SystemClock
-                            .elapsedRealtime()
-                } else if (!bufferingNow &&
-                    c.bufferingSinceMs > 0L
-                ) {
-                    c.bufferingAccumMs +=
-                        android.os.SystemClock
-                            .elapsedRealtime() -
-                            c.bufferingSinceMs
-                    c.bufferingSinceMs = 0L
-                }
-                c.buffering = bufferingNow
-                if (state == Player.STATE_READY) {
-                    // Ready clears the spinner outright,
-                    // whatever road prepared this link.
-                    c.buffering = false
-                    // A FORCE_HLS retry that reached ready
-                    // PROVED the hidden playlist: learn
-                    // its host+shape so the next episode
-                    // types HLS up front — no failed first
-                    // attempt, no probe. Local files teach
-                    // nothing.
-                    if (!c.args.localMode &&
-                        c.preparedMimeOverride ==
-                        com.xanyme.app.data.StreamTyping
-                            .MimeOverride.FORCE_HLS &&
-                        c.preparedLinkUrl.isNotBlank()
-                    ) {
-                        com.xanyme.app.data.StreamTyping
-                            .learnHls(c.preparedLinkUrl)
-                    }
-                    // Clear ALWAYS at ready (
-                    // fix): a <=5 s pending place used
-                    // to survive and later win over the
-                    // live head in external handoff /
-                    // source-switch capture.
-                    val target = c.pendingSeekMs
-                    c.pendingSeekMs = 0L
-                    if (target > 5_000) {
-                        val dur = c.exoPlayer.duration
-                        if (dur == C.TIME_UNSET ||
-                            target < dur - 30_000
-                        ) {
-                            c.exoPlayer.seekTo(target)
-                        }
-                    }
-                }
-                if (state == Player.STATE_ENDED) {
-                    c.scope.launch {
-                        val pos = c.exoPlayer.currentPosition.coerceAtLeast(0L)
-                        val dur = c.exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: pos
-                        c.persist(pos, dur)
-                        c.markWatched()
-                        // Delete watched downloads (Round 1): at
-                        // episode END — never at the 92% mark,
-                        // which would break the last stretch of
-                        // a downloaded file still playing.
-                        c.args.mediaId?.let { mid ->
-                            com.xanyme.app.data.DownloadEngine
-                                .deleteWatchedIfEnabled(c.context, mid, c.args.episodeNumber)
-                        }
-                    }
-                    // Sleep timer: "End of episode" is
-                    // honoured at this same choke point — pause
-                    // here instead of offering or auto-playing
-                    // the next episode, say so in the plain note,
-                    // and clear the flag.
-                    if (c.sleepAtEpisodeEnd) {
-                        c.sleepAtEpisodeEnd = false
-                        c.exoPlayer.pause()
-                        c.playerNote = "Sleep timer — playback paused"
-                        c.controlsVisible = true
-                    } else if (c.prefAutoplayNext &&
-                        c.args.onNext != null
-                    ) {
-                        // Auto-next ON = direct play (user
-                        // : the card asked Play-next-
-                        // or-Back despite auto-next on).
-                        // No prompt, no countdown — a clear
-                        // note, then the next episode. The
-                        // persist above already launched;
-                        // NonCancellable keeps watched/
-                        // history safe across navigation.
-                        if (!c.nextFired) {
-                            c.nextFired = true
-                            c.playerNote =
-                                "Next episode — playing now"
-                            c.scope.launch {
-                                kotlinx.coroutines
-                                    .withContext(
-                                        kotlinx.coroutines
-                                            .NonCancellable
-                                    ) {
-                                        val pos = c.exoPlayer
-                                            .currentPosition
-                                            .coerceAtLeast(0L)
-                                        val dur = c.exoPlayer
-                                            .duration
-                                            .takeIf {
-                                                it != C.TIME_UNSET
-                                            }
-                                            ?.coerceAtLeast(0L)
-                                            ?: pos
-                                        c.persist(pos, dur)
-                                        c.markWatched()
-                                    }
-                                c.args.onNext?.invoke()
-                            }
-                        }
-                    } else if (c.args.onNext != null && !c.settingsOpen) {
-                        // Auto-next OFF: the card is a plain
-                        // stopped offer (Play now / Back),
-                        // never advances on its own.
-                        c.nextCardStopped = true
-                        c.nextCountdown = 10
-                        c.nextCardVisible = true
-                    }
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                // The full cause chain is logged and saved to
-                // Diagnostics; the TV gets plain words.
-                // (showed the chain itself so the user could
-                // report it — the Diagnostics screen is that
-                // reporting path now, without raw text on screen.)
-                val chain = "${error.errorCodeName}\n${error.fullReason()}"
-                android.util.Log.e("XanymePlayer", "Playback error: $chain")
-                // The spinner belongs to a live prepare:
-                // clear it here; any retry/failover branch
-                // below re-prepares and raises it again,
-                // and the final error view never spins.
-                c.buffering = false
-                if (c.sourceSwitching) {
-                    // The OLD stream died while the viewer's
-                    // pick resolves: hold the error; the
-                    // switch's success discards it, its
-                    // failure walks it (walkDeferredStreamError).
-                    c.deferredStreamError = chain
-                    return
-                }
-                val failedLink = c.videos.getOrNull(c.currentIndex)
-                val containerUnsupported =
-                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                        chain.contains("UnrecognizedInputFormat")
-                // Was this attempt typed as HLS by a learned
-                // shape (AUTO) or the silent retry itself?
-                // A FORMAT failure then disproves the lesson:
-                // evict it before any branch reads it, so a
-                // wrong shape costs one silent untyped retry
-                // (below), never a stuck retype. Network /
-                // decoder failures prove nothing about the
-                // typing and keep the lesson.
-                val failedWasLearnedHls = failedLink != null &&
-                    c.preparedLinkUrl == failedLink.url &&
-                    c.preparedMimeOverride ==
-                    com.xanyme.app.data.StreamTyping
-                        .MimeOverride.AUTO &&
-                    com.xanyme.app.data.StreamTyping
-                        .isLearnedHls(failedLink.url)
-                val formatFailure = containerUnsupported ||
-                    error.errorCode ==
-                    PlaybackException
-                        .ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
-                    error.errorCode ==
-                    PlaybackException
-                        .ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
-                if (formatFailure && failedLink != null &&
-                    c.preparedLinkUrl == failedLink.url &&
-                    (failedWasLearnedHls ||
-                        c.preparedMimeOverride ==
-                        com.xanyme.app.data.StreamTyping
-                            .MimeOverride.FORCE_HLS)
-                ) {
-                    com.xanyme.app.data.StreamTyping
-                        .forgetHls(failedLink.url)
-                }
-                fun httpResponseCodeOf(t: Throwable?): Int? {
-                    var cur = t
-                    while (cur != null) {
-                        if (cur is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException) return cur.responseCode
-                        cur = cur.cause
-                    }
-                    return null
-                }
-                val streamHttpCode = httpResponseCodeOf(error.cause) ?: httpResponseCodeOf(error)
-                // 401/403 recovery gate:
-                // structured code first, message
-                // text only as fallback — Media3's
-                // code often rides with no "HTTP
-                // 403" words in the chain.
-                val isHttpAuthFailure =
-                    com.xanyme.app.data.Diagnostics
-                        .isHttpAuthFailure(
-                            streamHttpCode, chain
-                        )
-                val isStreamRateLimited = streamHttpCode == 429 ||
-                    com.xanyme.app.data.SourceRateGate.isRateLimited(error)
-                if (c.manualPickLabel.isNotBlank() &&
-                    failedLink != null &&
-                    failedLink.url == c.manualPickUrl
-                ) {
-                    // The tapped server/quality failed
-                    // before its first frame: name why
-                    // in-panel. Expectation stays until
-                    // a first frame settles it, so a
-                    // same-link retry that plays still
-                    // confirms Playing.
-                    c.pickOutcome = tapFailureOutcome(
-                        c.manualPickLabel, chain,
-                        streamHttpCode
-                    )
-                }
-                when {
-                    !c.args.localMode && isStreamRateLimited -> {
-                        c.stopLoadAllAndDrain()
-                        c.detailsStoppedKey =
-                            "${c.servingSourceId}|" +
-                                c.servingEpisodeUrl
-                        c.watchdogState = c.watchdogState.copy(
-                            phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
-                        c.buffering = false; c.loading = false
-                        c.streamError = "This server asked us to wait (HTTP 429) — wait a moment or pick another server in Quality."
-                        c.showSourceOffer = c.args.nextSourceLoader != null
-                    }
-                    // Local mode: a downloaded file that
-                    // fails has no ladder to climb — no other
-                    // link, no other source, nothing a retry
-                    // chain could change. The failure is saved to
-                    // Diagnostics and the plain error view shows,
-                    // with its own Retry re-preparing the file.
-                    c.args.localMode -> {
-                        c.scope.launch {
-                            com.xanyme.app.data.Diagnostics.record(
-                                c.args.db, c.activeSourceName ?: "Downloads", "",
-                                "Playing the downloaded file",
-                                com.xanyme.app.data.plainStreamHeadline(chain), chain
-                            )
-                        }
-                        c.streamError = com.xanyme.app.data.plainStreamHeadline(chain)
-                        c.showSourceOffer = false
-                    }
-                    // A merged separate-audio item that dies retries
-                    // ONCE as the plain video — a bad dub file (dead
-                    // host, unusable URL) must never kill the whole
-                    // episode (the breakage).
-                    c.audioPick >= 0 && !c.mergeHeardRetryUsed && failedLink != null && c.firstFrameRendered && c.exoPlayer.currentPosition > c.carriedPlaceMs + 3_000L && !containerUnsupported -> {
-                        // Audio was heard and playback
-                        // advanced: warning/fallback
-                        // would be false. Retry the
-                        // same merged link once here.
-                        c.mergeHeardRetryUsed = true
-                        c.prepare(
-                            failedLink,
-                            c.exoPlayer.currentPosition
-                                .coerceAtLeast(0L),
-                            true
-                        )
-                    }
-                    c.audioPick >= 0 && !c.mergeFallbackUsed && !containerUnsupported && error.errorCode != PlaybackException.ERROR_CODE_DECODER_INIT_FAILED && error.errorCode != PlaybackException.ERROR_CODE_DECODING_FAILED -> {
-                        c.mergeFallbackUsed = true
-                        val nextAudio = failedLink?.audioUrls?.indices
-                            ?.firstOrNull { it != c.audioPick }
-                        if (nextAudio != null && failedLink != null) {
-                            c.audioPick = nextAudio
-                            c.playerNote = "That audio track wouldn't play — trying another audio track."
-                            c.prepare(failedLink, c.exoPlayer.currentPosition.coerceAtLeast(0L), true)
-                        } else {
-                        c.serverAudioIntent = null
-                        c.audioPick = -1
-                        c.playerNote = "Those audio tracks wouldn't play — trying the video's own audio."
-                        if (failedLink != null) {
-                            c.prepare(failedLink, c.exoPlayer.currentPosition.coerceAtLeast(0L), true)
-                        } else {
-                            c.scope.launch {
-                                com.xanyme.app.data.Diagnostics.record(
-                                    c.args.db, c.activeSourceName ?: "Unknown source", "",
-                                    "Playing the stream",
-                                    com.xanyme.app.data.plainStreamHeadline(chain), chain
-                                )
-                            }
-                            c.streamError = com.xanyme.app.data.plainStreamHeadline(chain)
-                        }
-                        }
-                    }
-                    // Universal stream sniff: when a link's format
-                    // is unrecognized, probe its first 4 KB + Content-Type
-                    // so extension-less or lying-extension HLS/DASH/SS links
-                    // retry with the exact right Media3 source before guessing.
-                    containerUnsupported && failedLink != null &&
-                        c.streamSniffRetriedIndex != c.currentIndex &&
-                        (failedLink.url.startsWith("http://", true) ||
-                            failedLink.url.startsWith("https://", true)) -> {
-                        c.streamSniffRetriedIndex = c.currentIndex
-                        c.buffering = true
-                        val targetIdx = c.currentIndex
-                        val sniffGen = c.sourceGeneration
-                        val targetUrl = failedLink.url
-                        val resumeAt = c.positionMs
-                        val origHeaders =
-                            sanitiseStreamHeaders(
-                                streamHeadersFor(failedLink)
-                            )
-                        val autoMime = com.xanyme.app.data.StreamTyping.mimeFor(
-                            targetUrl,
-                            com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
-                        )
-                        c.scope.launch {
-                            val head = withContext(Dispatchers.IO) {
-                                fetchStreamHeadDetailed(targetUrl, origHeaders)
-                            }
-                            if (sniffGen != c.sourceGeneration ||
-                                c.currentIndex != targetIdx ||
-                                c.videos.getOrNull(c.currentIndex)?.url != targetUrl
-                            ) {
-                                return@launch
-                            }
-                            if (head?.httpCode == 429) {
-                                c.buffering = false
-                                c.watchdogState = c.watchdogState.copy(
-                                    phase = WatchdogPhase.TERMINAL_FAILED, actionInFlight = false)
-                                c.streamError = "This server asked us to wait (HTTP 429) — pick another server in Quality."
-                                return@launch
-                            }
-                            val sniffed = head?.let {
-                                com.xanyme.app.data.StreamTyping.sniffStreamMime(it.bytes, it.contentType)
-                            }
-                            val isHtml = head != null &&
-                                com.xanyme.app.data.StreamTyping.looksLikeHtmlOrError(head.bytes, head.contentType)
-                            val useFb = head?.usedFallbackHeaders == true
-                            val canFallbackHeaders =
-                                c.headerRetriedIndex != targetIdx &&
-                                    fallbackStreamHeadersFor(origHeaders).size != origHeaders.size
-                            val nextOverride = when {
-                                sniffed == MimeTypes.APPLICATION_MPD &&
-                                    (autoMime != MimeTypes.APPLICATION_MPD || useFb) ->
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_DASH
-                                sniffed == MimeTypes.APPLICATION_SS &&
-                                    (autoMime != MimeTypes.APPLICATION_SS || useFb) ->
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_SS
-                                sniffed == MimeTypes.APPLICATION_M3U8 &&
-                                    c.hlsRetriedIndex != targetIdx -> {
-                                    c.hlsRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
-                                }
-                                useFb && c.headerRetriedIndex != targetIdx -> {
-                                    c.headerRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
-                                }
-                                isHtml && canFallbackHeaders -> {
-                                    c.headerRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.AUTO
-                                }
-                                !isHtml && c.hlsRetriedIndex != targetIdx &&
-                                    com.xanyme.app.data.StreamTyping
-                                        .hiddenHlsRetryEligible(targetUrl) -> {
-                                    c.hlsRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
-                                }
-                                formatFailure && failedWasLearnedHls &&
-                                    c.untypedRetriedIndex != targetIdx -> {
-                                    c.untypedRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
-                                }
-                                c.untypedRetriedIndex != targetIdx &&
-                                    com.xanyme.app.data.StreamTyping.explicitMime(targetUrl) != null -> {
-                                    c.untypedRetriedIndex = targetIdx
-                                    com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
-                                }
-                                else -> null
-                            }
-                            // Per-link budget:
-                            // a different link (or a
-                            // fresh resolve generation)
-                            // re-arms its own two.
-                            val retryKey =
-                                "$sniffGen|$targetIdx|" +
-                                    targetUrl
-                            if (c.sameLinkRetryKey !=
-                                retryKey
-                            ) {
-                                c.sameLinkRetryKey = retryKey
-                                c.sameLinkRetryCount = 0
-                            }
-                            if (nextOverride != null && c.sameLinkRetryCount < 2) {
-                                c.sameLinkRetryCount++
-                                val retryWithFb = useFb || (isHtml && canFallbackHeaders)
-                                if (retryWithFb) c.headerRetriedIndex = targetIdx
-                                c.prepare(
-                                    failedLink,
-                                    resumeAt,
-                                    true,
-                                    nextOverride,
-                                    useFallbackHeaders = retryWithFb,
-                                    headerOverride =
-                                        head?.winningHeaders
-                                )
-                            } else if (c.nextFailoverIndex() != null) {
-                                val prevDubLang = failedLink.audioUrls
-                                    .map { it.first }
-                                    .elementAtOrNull(c.audioPick)
-                                val nextIdx = c.nextFailoverIndex()!!
-                                c.currentIndex = nextIdx
-                                c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-                                c.applyServerAudioIntent(c.videos[nextIdx], prevDubLang)
-                                c.playerNote = failoverNote(
-                                    failedLink, c.videos[nextIdx],
-                                    fromType = c.effectiveTypeForLink(failedLink),
-                                    toType = c.effectiveTypeForLink(c.videos[nextIdx])
-                                )
-                                c.prepare(c.videos[nextIdx], resumeAt, true)
-                            } else {
-                                c.scope.launch {
-                                    com.xanyme.app.data.Diagnostics.record(
-                                        c.args.db, c.activeSourceName ?: "Unknown source", "",
-                                        "Playing the stream",
-                                        com.xanyme.app.data.plainStreamHeadline(chain), chain
-                                    )
-                                }
-                                c.buffering = false
-                                c.handleStall(blackStream = !c.firstFrameRendered)
-                            }
-                        }
-                    }
-                    // The bytes defeated the extractors and this
-                    // link was NOT already typed as HLS: retry the
-                    // SAME link typed as HLS before walking away
-                    // from it (the recovery the convicted
-                    // diagnosis prescribes for playlist-shaped
-                    // streams whose URLs don't declare it).
-                    containerUnsupported && failedLink != null &&
-                        c.hlsRetriedIndex != c.currentIndex &&
-                        com.xanyme.app.data.StreamTyping
-                            .hiddenHlsRetryEligible(
-                                failedLink.url
-                            ) -> {
-                        // Silent: a hidden playlist is our
-                        // typing miss, not a viewer fault —
-                        // no scary banner, just the spinner
-                        // prepare raises, then ready
-                        // learns the shape. The remembered
-                        // audio/quality/subtitle intent is
-                        // untouched; prepare re-applies it.
-                        c.hlsRetriedIndex = c.currentIndex
-                        c.prepare(
-                            failedLink, c.positionMs, true,
-                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_HLS
-                        )
-                    }
-                    // The reverse for a LEARNED shape: it was
-                    // typed HLS up front and the bytes say
-                    // otherwise — the lesson was just evicted
-                    // above; retry the same link untyped
-                    // once, silently, before walking away.
-                    formatFailure && failedLink != null &&
-                        failedWasLearnedHls &&
-                        c.untypedRetriedIndex != c.currentIndex -> {
-                        c.untypedRetriedIndex = c.currentIndex
-                        c.prepare(
-                            failedLink, c.positionMs, true,
-                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
-                        )
-                    }
-                    // The reverse: the link DECLARED a format (its
-                    // URL names.m3u8/.mpd) and the typed source
-                    // still couldn't read it — retry once untyped,
-                    // in case the declaration was the lie.
-                    formatFailure && failedLink != null &&
-                        c.untypedRetriedIndex != c.currentIndex -> {
-                        c.untypedRetriedIndex = c.currentIndex
-                        // Silent, same as the hidden-HLS
-                        // retry: typing recovery is ours to
-                        // absorb, not a banner to read.
-                        c.prepare(
-                            failedLink, c.positionMs, true,
-                            com.xanyme.app.data.StreamTyping.MimeOverride.FORCE_UNTYPED
-                        )
-                    }
-                    // Universal HTTP 403 header recovery: some CDNs refuse
-                    // playback when sent a foreign Referer/Origin header.
-                    // Try once without Referer/Origin before moving on.
-                    failedLink != null &&
-                        c.headerRetriedIndex != c.currentIndex &&
-                        isHttpAuthFailure &&
-                        // Compare sanitised both sides
-                        // : a difference only
-                        // in stripped names is no
-                        // difference at prepare.
-                        sanitiseStreamHeaders(
-                            fallbackStreamHeadersFor(
-                                streamHeadersFor(failedLink)
-                            )
-                        ) != sanitiseStreamHeaders(
-                            streamHeadersFor(failedLink)
-                        ) -> {
-                        c.headerRetriedIndex = c.currentIndex
-                        c.playerNote = "Server refused headers — retrying with compatible headers…"
-                        c.prepare(
-                            failedLink,
-                            c.exoPlayer.currentPosition.coerceAtLeast(c.positionMs).coerceAtLeast(0L),
-                            true,
-                            useFallbackHeaders = true
-                        )
-                    }
-                    // Self-healing decoder retry:
-                    // a DECODING failure gets ONE retry of the
-                    // SAME link on a second player instance whose
-                    // codec selector prefers software decoders,
-                    // carrying media item + position + play state
-                    // across (prepare rebuilds the item on the
-                    // new instance) and releasing the first
-                    // instance. This is the ladder's rung BEFORE
-                    // link failover: if the software retry errors
-                    // too, softwareRetryUsed stays set and the
-                    // chain below continues untouched (next link
-                    // → next source, Diagnostics save).
-                    isDecoderPlaybackError(error) && !c.softwareRetryUsed && failedLink != null -> {
-                        c.softwareRetryUsed = true
-                        c.playerNote = "Playback hit a decoder problem — retrying with the software decoder."
-                        val oldPlayer = c.exoPlayer
-                        val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
-                        val resumePlay = oldPlayer.playWhenReady
-                        val newPlayer = c.buildPlayer(softwareDecoders = true)
-                        oldPlayer.removeListener(this)
-                        newPlayer.addListener(this)
-                        c.exoPlayer = newPlayer
-                        c.prepare(failedLink, resumePos, resumePlay)
-                        oldPlayer.release()
-                    }
-                    // signed-URL expiry: precise
-                    // HTTP 401/403 on a signed-looking
-                    // link re-extracts once per
-                    // episode+source through the same
-                    // source/server/quality first.
-                    // switchLoader null falls through to
-                    // failover — it must not consume
-                    // the error (fix). Never
-                    // rewrites the CDN URL.
-                    failedLink != null &&
-                        c.args.switchLoader != null &&
-                        c.activeSourceKeyState != null &&
-                        c.signedReextractKey !=
-                        "${c.args.mediaId}:${c.args.episodeNumber}:" +
-                        c.activeSourceKeyState &&
-                        com.xanyme.app.data.SourceDomain
-                            .looksSigned(failedLink.url) &&
-                        isHttpAuthFailure -> {
-                        c.signedReextractKey =
-                            "${c.args.mediaId}:${c.args.episodeNumber}:" +
-                            c.activeSourceKeyState
-                        c.playerNote = "Stream link expired " +
-                            "— re-extracting once…"
-                        c.switchSource(
-                            c.activeSourceKeyState!!,
-                            force = true,
-                            unlockPreferredType =
-                                c.effectiveTypeForLink(
-                                    failedLink
-                                ).takeIf {
-                                    it.isNotBlank()
-                                },
-                            unlockResolution =
-                                failedLink.resolution
-                        )
-                    }
-                    // This link is dead; untried links remain —
-                    // walk them (forward, then wrapping to the
-                    // earlier ones a manual pick skipped)
-                    // before the next source.
-                    c.nextFailoverIndex() != null -> {
-                        val fromLink = c.videos[c.currentIndex]
-                        val prevDubLang = fromLink.audioUrls
-                            .map { it.first }
-                            .elementAtOrNull(c.audioPick)
-                        // Nearest untried to the show's intent;
-                        // failover never overwrites it.
-                        c.currentIndex = c.nextFailoverIndex()!!
-                        c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-                        c.applyServerAudioIntent(
-                            c.videos[c.currentIndex], prevDubLang
-                        )
-                        val baseNote = failoverNote(
-                            fromLink, c.videos[c.currentIndex],
-                            fromType =
-                                c.effectiveTypeForLink(fromLink),
-                            toType = c.effectiveTypeForLink(
-                                c.videos[c.currentIndex]
-                            )
-                        )
-                        c.playerNote = baseNote
-                        c.prepare(c.videos[c.currentIndex], c.positionMs, true)
-                    }
-                    // Every link from this source is dead. The
-                    // failure is saved to Diagnostics with its full
-                    // text; then the player switches sources on
-                    // its own (every launch, announced by
-                    // the note — see the branch below).
-                    else -> {
-                        c.scope.launch {
-                            com.xanyme.app.data.Diagnostics.record(
-                                c.args.db, c.activeSourceName ?: "Unknown source", "",
-                                "Playing the stream",
-                                com.xanyme.app.data.plainStreamHeadline(chain), chain
-                            )
-                        }
-                        if (c.args.nextSourceLoader != null) {
-                            // (Defect 5): failover is
-                            // AUTOMATIC whenever another source
-                            // remains — Auto and picked-source
-                            // plays alike. The gate
-                            // (autoFailover only) left a play
-                            // launched from a source page dead
-                            // on its first failure with nothing
-                            // but an offer button — the the
-                            // "it did not change to the next
-                            // source". tryNextSource announces
-                            // the switch on screen ("X couldn't
-                            // play — trying Y"), so it is never
-                            // silent, and it lands on the error
-                            // view itself when no source is
-                            // left. The saved pick is untouched:
-                            // failover plays THIS episode from
-                            // the other source; it does not
-                            // rewrite the viewer's choice.
-                            c.tryNextSource()
-                        } else {
-                            c.streamError = com.xanyme.app.data.plainStreamHeadline(chain)
-                            c.showSourceOffer = false
-                        }
-                    }
-                }
-            }
-        }
-        c.playerListenerRef = listener
-        c.exoPlayer.addListener(listener)
-        onDispose {
-            // Last-chance progress save before the player goes away.
-            val pos = c.exoPlayer.currentPosition.coerceAtLeast(0L)
-            val dur = c.exoPlayer.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0L) ?: 0L
-            if (c.args.mediaId != null && pos > 0) {
-                try {
-                    runBlocking { c.persist(pos, dur) }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.e("XanymePlayer", "Final progress save failed: ${t.userReason()}")
-                }
-            }
-            // Delete watched downloads (Round 1): leaving the
-            // player — Back, advancing to the next episode, an
-            // episode pick — after the watched mark (92%+) also
-            // removes the download. The persist above runs
-            // first, so a final position past 92% marks watched
-            // before this reads it. Not watched → nothing goes.
-            if (c.watchedMarked && c.args.mediaId != null) {
-                com.xanyme.app.data.DownloadEngine
-                    .deleteWatchedIfEnabled(c.context, c.args.mediaId ?: 0, c.args.episodeNumber)
-            }
-            c.exoPlayer.removeListener(listener)
-            c.exoPlayer.release()
-        }
-    }
-
-    // Stage 1: read the saved position. A position worth asking
-    // about (past the opening, not at the credits) raises the resume
-    // choice and holds playback; anything else starts directly.
-    LaunchedEffect(c.retryTick) {
-        if (c.startAtMs != null || c.resumePrompt != null) return@LaunchedEffect
-        val saved = try {
-            c.args.mediaId?.let { c.args.db.progress().get("$it:${c.args.episodeNumber}") }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            null
-        }
-        c.savedDurationMs = saved?.durationMs?.takeIf { it > 0L } ?: 0L
-        // user: Resume always resumes directly.
-        // Only a FINISHED episode may ask Resume/Start over.
-        val worthAsking = saved != null && saved.durationMs > 0 &&
-            saved.durationMs > 0 && saved.positionMs >= saved.durationMs * 92 / 100 &&
-            saved.positionMs > 10_000
-        if (worthAsking) {
-            c.resumePrompt = saved
-            c.loading = false
-        } else {
-            c.startAtMs = saved?.positionMs ?: 0L
-        }
-    }
-
-    // Stage 2: resolve videos once the start point is decided
-    // (Retry bumps retryTick, which re-runs this).
-    LaunchedEffect(c.retryTick, c.startAtMs) {
-        val start = c.startAtMs ?: return@LaunchedEffect
-        var failoverStarted = false
-        // : first load is a generation. A manual
-        // Source pick made while it resolves bumps the
-        // token and wins; this load landing later is
-        // dropped instead of overwriting the pick.
-        val generation = ++c.sourceGeneration
-        c.currentResolveGeneration = generation
-        c.resolveJob = coroutineContext[Job]
-        c.resolveJobKind = "load"
-        // A (re)load supersedes any switch flag a dropped
-        // pick left behind; this road owns the spinner now.
-        c.sourceSwitching = false
-        c.loading = true
-        c.loadError = null
-        c.streamError = null
-        c.watchdogState = c.watchdogState.onResolveStart(
-            android.os.SystemClock.elapsedRealtime(), false
-        )
-        try {
-            c.pendingSeekMs = start
-            c.softwareRetryUsed = false
-            c.resolveFailoverUsed = false
-            // Prefetch holder first: if the
-            // previous episode prefetched THIS episode's links,
-            // they play without re-resolving. Local mode never
-            // consults it: the loader IS the file.
-            val loaded = if (c.args.localMode) {
-                c.args.loader()
-            } else {
-                c.args.currentPrefetchKey?.let { NextLinkHolder.take(it) }
-                    ?.takeIf { it.videos.isNotEmpty() }
-                    ?: c.args.loader()
-            }
-            // Rank for THIS show: manual intent nearest
-            // first (re-ranking prefetched links too, so a
-            // Quality pick made after prefetch still wins),
-            // else the global preferred type + resolution.
-            if (generation != c.sourceGeneration) {
-                // Manual pick won during loading: release
-                // this set's proxy claim and stand down —
-                // no prepare, no note. Flags settle only
-                // if no current resolve owns them.
-                LocalProxyServers.releaseForLinks(loaded.videos)
-                c.settleSupersededResolve()
-                return@LaunchedEffect
-            }
-            // Commit after prepare succeeds (below).
-            c.currentDroppedHosters = loaded.dropped
-            val vids = c.rankedLinks(loaded.videos, loaded.sourceName)
-            if (vids.isEmpty()) throw StageException("Loading videos", "No playable videos came back")
-            val replacedLinks = c.videos
-            c.videos = vids
-            c.servingSourceId = loaded.sourceId
-            c.servingEpisodeUrl = loaded.episodeUrl
-            c.servingAnimeUrl = loaded.animeUrl
-            c.servingAnimeTitle = loaded.animeTitle
-            c.currentIndex = 0
-            c.triedLinkIndices = emptySet()
-            // Credit the source that actually served these
-            // links: on the prefetch road the loader
-            // never ran, so the caller's name still names the
-            // previous episode's source.
-            loaded.sourceName?.let { c.activeSourceName = it }
-            c.mergeFallbackUsed = false; c.mergeHeardRetryUsed = false
-            c.hlsRetriedIndex = -1
-            c.untypedRetriedIndex = -1
-            c.streamSniffRetriedIndex = -1
-            c.headerRetriedIndex = -1
-            c.showSourceOffer = false
-            // The first server's own type sets the audio
-            // : with hard-sub the default first server
-            // that is the video's own audio, exactly the path
-            // that played on the box in; a Dub-first
-            // preference (or a source whose only server is
-            // Dub) auto-picks its dub track instead of
-            // silently playing the original under a Dub label.
-            // Per-show memory / preferred language still win
-            // in onTracksChanged, and a merged-audio failure
-            // keeps its automatic fall-back to the plain video.
-            c.applyServerAudioIntent(vids[0], null)
-            if (!c.args.localMode) {
-                c.recordLinkList(vids, loaded.dropped, loaded.sourceName)
-                // A dropped server / nearest-match choice
-                // toasts only as simple "Playing X 1080p"
-                // ; the didn't-answer list
-                // itself is in the Quality panel only. A
-                // clean start toasts nothing.
-                c.playerNote = if (
-                    loaded.dropped.isNotEmpty() ||
-                    c.intentDivergenceNote(vids, loaded.sourceName) != null
-                ) {
-                    playingNote(vids[0])
-                } else {
-                    null
-                }
-            }
-            // External player choice: the internal player is
-            // prepared PAUSED (so duration/place are real and
-            // "play here" is instant), then the episode is
-            // handed over or the ask dialog opens. Internal
-            // choice prepares playing exactly as before. The
-            // decision is once per episode core: a Retry, a
-            // source failover or a return from the other
-            // player never re-asks or re-launches on its own.
-            val holdForExternal =
-                c.playerChoice != ExternalPlayer.MODE_INTERNAL &&
-                    !externalDecisionMadeState.value
-            c.prepare(vids[0], 0L, !holdForExternal)
-            loaded.commit?.invoke()
-            // A retry replaced the link set: the old set's
-            // proxy claim ends (first load replaces nothing).
-            LocalProxyServers.releaseForLinks(replacedLinks)
-            if (holdForExternal) {
-                externalDecisionMadeState.value = true
-                c.launchExternalPlayer(fromStart = true)
-            }
-        } catch (e: StageException) {
-            if (generation != c.sourceGeneration) {
-                // Superseded while resolving: the manual
-                // pick owns the screen; no failover, no
-                // error view, no Diagnostics row from the
-                // stale load. (This guard used to sit
-                // inside VideoResolver, where neither the
-                // token nor LaunchedEffect exists.)
-                c.settleSupersededResolve()
-                return@LaunchedEffect
-            }
-            // The failure is saved with its full detail —
-            // the view shows the plain reason only.
-            com.xanyme.app.data.Diagnostics.record(
-                c.args.db, c.activeSourceName ?: "Unknown source", "", e.stage, e.reason, e.detail
-            )
-            // (Defect 5): a RESOLVE-stage failure fails
-            // over too. 's failover lived only in the
-            // stream-error ladder, so when the first source
-            // couldn't even return links the app stopped on
-            // the error view and never tried the next source —
-            // the the "it did not change source" report.
-            // tryNextSource runs the next source's resolve and
-            // prepares it (the resume point rides
-            // pendingSeekMs, set above); when no source is
-            // left it lands on the error view itself. Once
-            // per load — Retry re-arms it.
-            if (!c.args.localMode && !c.resolveFailoverUsed && c.args.nextSourceLoader != null) {
-                c.resolveFailoverUsed = true
-                failoverStarted = true
-                c.tryNextSource()
-            } else {
-                c.loadError = e
-            }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            if (generation != c.sourceGeneration) {
-                c.settleSupersededResolve()
-                return@LaunchedEffect
-            }
-            c.loadError = StageException("Loading videos", t.plainUserReason(), t.fullReason())
-            com.xanyme.app.data.Diagnostics.record(
-                c.args.db, c.activeSourceName ?: "Unknown source", "", "Loading videos", t
-            )
-        }
-        if (!failoverStarted && generation == c.sourceGeneration) {
-            c.finishResolve(generation)
-            c.loading = false
-        }
-    }
-    PlayerUnlockEffect(c)
-    val unlockPending by com.xanyme.app.data
-        .SourceWebUnlock.pending.collectAsState()
-
-    // Menus hide at 15 s (spec §3.7): an open panel left alone
-    // closes itself; the episodes panel rides the same rule.
-    LaunchedEffect(
-        c.settingsOpen, c.episodesOpen, c.sourcesOpen,
-        c.controlsTick, c.panelActivityTick
-    ) {
-        if (c.settingsOpen || c.episodesOpen || c.sourcesOpen) {
-            delay(15_000)
-            c.settingsOpen = false
-            c.episodesOpen = false
-            c.sourcesOpen = false
-        }
-    }
-
-    // Episodes panel opens on the playing episode's block
-    // : sync on every open, so the current row —
-    // the panel's focus claimant — is always composed.
-    LaunchedEffect(c.episodesOpen) {
-        if (c.episodesOpen) {
-            c.episodeRange = episodeRangeFor(
-                c.args.episodeNumbers, c.args.episodeNumber
-            )
-        }
-    }
-
-    // Next-episode prefetch: once THIS episode is
-    // playing, resolve the next episode's links on the playback
-    // scope and park them in the one-entry holder. One episode
-    // ahead max; failures are silent (Diagnostics only).
-// Manual play = Working (user 2026-12-18): first playing
-    // frame clears a stale "Check failed" for this source.
-    LaunchedEffect(
-        c.isPlaying, c.activeSourceKeyState, c.servingSourceId
-    ) {
-        if (!c.isPlaying) return@LaunchedEffect
-        // That source is playing successfully now: its
-        // Unlock door is spent — tapping it would clear
-        // a clearance that just proved itself (
-        // P1). Serving identity, not the pick key: an
-        // Auto play's key names no source. A door
-        // adopted beside this source's already-working
-        // playback (Dub drain beside Sub) is the
-        // exception: it stands until tapped.
-        if (!c.unlockDoorBesidePlayback &&
-            c.servingSourceId != 0L &&
-            c.unlockDoor?.sourceId == c.servingSourceId
-        ) {
-            c.unlockDoor = null
-        }
-        val sid = c.activeSourceKeyState?.toLongOrNull()
-            ?: return@LaunchedEffect
-        c.scope.launch {
-            com.xanyme.app.data.SourceHealth.markPlayedWorking(
-                sid, c.activeSourceName ?: "Source", c.args.db
-            )
-        }
-    }
-
-    // Controls auto-hide while playing (DESIGN-V1 Player: 5s);
-    // they stay while paused, buffering or choosing in a menu.
-    LaunchedEffect(
-        c.controlsVisible, c.isPlaying, c.settingsOpen, c.sourcesOpen,
-        c.episodesOpen, c.controlsTick, c.seekScrubbing,
-        com.xanyme.app.ui.theme.AppearanceStore.controlsAutoHideSec
-    ) {
-        if (c.controlsVisible && c.isPlaying && !c.settingsOpen && !c.sourcesOpen &&
-            !c.episodesOpen && !c.seekScrubbing
-        ) {
-            delay(
-                com.xanyme.app.ui.theme.AppearanceStore
-                    .controlsAutoHideSec * 1000L
-            )
-            c.controlsVisible = false
-            // The chrome going away takes the system bars
-            // with it (immersive return): bars the system
-            // restored over a background return — or a
-            // swipe brought in — must not outlive the
-            // controls on a fullscreen phone player. The
-            // one gate keeps TV / PiP / non-fullscreen
-            // exactly as they are.
-            if (shouldHidePlayerSystemBars(
-                    c.isTv, c.fullScreen, inPip
-                )
-            ) {
-                c.context.findActivity()?.let { activity ->
-                    applyPlayerSystemBars(
-                        activity, view, hideBars = true
-                    )
-                }
-            }
-        }
-    }
-    LaunchedEffect(c.seekNoteTick) {
-        if (c.seekNoteTick > 0) {
-            delay(1400)
-            c.seekNote = null
-        }
-    }
-
-    // The failover note fades on its own.
-    LaunchedEffect(c.playerNote) {
-        if (c.playerNote != null) {
-            delay(3500)
-            c.playerNote = null
-        }
-    }
-
-    // Deferred subtitle note delivery: the
-    // note earned under a cover shows the moment the
-    // picture is clear — panel closed, unlocked, out of
-    // PiP, loading/error/resume gone. It is re-checked
-    // against the present before it speaks: subtitles
-    // turned Off (or a hard server reached) under the
-    // cover, text tracks that landed meanwhile, or cues
-    // the "dead" track finally produced all retire it
-    // silently; a retired no-subtitle note frees its
-    // once-key so the link can earn it again honestly.
-    c.subtitleCoverUp = c.subtitleNotesBlocked()
-    LaunchedEffect(c.pendingSubtitleNote, c.subtitleCoverUp) {
-        val pending = c.pendingSubtitleNote ?: return@LaunchedEffect
-        if (c.subtitleCoverUp) return@LaunchedEffect
-        c.pendingSubtitleNote = null
-        val (key, text) = pending
-        val link = c.videos.getOrNull(c.currentIndex)
-        val stillTrue = c.subPref != "off" &&
-            (link == null ||
-                c.currentEffectiveSubType(link, c.tracks) != "hard") &&
-            when {
-                key.startsWith("nosub:") ->
-                    playerTextTracks(c.tracks).isEmpty()
-                key.startsWith("dead:") ->
-                    c.cueSeenTrackKey !=
-                        key.removePrefix("dead:")
-                else -> true
-            }
-        if (stillTrue) {
-            c.playerNote = text
-        }
-        // : never free the once-key — user saw the
-        // subtitle-missing message repeat over the video.
-        // Once per episode at most; menu carries the rest.
-    }
-
-    // Position ticker + periodic progress save while playing.
-    LaunchedEffect(Unit) {
-        var ticks = 0
-        while (true) {
-            delay(500)
-            // Unlock up (Patch 4): Media3 was released
-            // and the fresh player is empty — its 0
-            // position/duration must never overwrite
-            // the parked place. Freeze the ticker
-            // until the surface closes.
-            if (unlockPending != null) continue
-            val livePos =
-                c.exoPlayer.currentPosition.coerceAtLeast(0L)
-            if (c.exoPlayer.isPlaying &&
-                livePos > c.carriedPlaceMs
-            ) {
-                c.carriedPlaceMs = livePos
-            }
-            // Details-fill time fallback clock: only
-            // actual playing after a rendered first
-            // frame counts toward its 20 s.
-            if (c.firstFrameRendered &&
-                c.exoPlayer.isPlaying
-            ) {
-                c.detailsPlayingMs += 500L
-            }
-            // Paused display is the LIVE place (P0):
-            // the carried place shows only while the
-            // stream is still buffering toward it —
-            // a deliberate seek back while paused
-            // must read where the viewer put it.
-            // Ticker isolation:
-            // while a panel is open the 500ms ticker
-            // must not recompose the whole player +
-            // panel twice a second. Live values still
-            // drive persist/stall below; display
-            // state catches up on panel close.
-            val panelOpenNow = c.settingsOpen ||
-                c.sourcesOpen || c.episodesOpen
-            if (!panelOpenNow) {
-                c.positionMs = if (
-                    c.carriedPlaceMs > livePos + 2_000L &&
-                    !c.exoPlayer.isPlaying &&
-                    (c.buffering || c.loading)
-                ) {
-                    c.carriedPlaceMs
-                } else {
-                    livePos
-                }
-                c.bufferedMs = c.exoPlayer.bufferedPosition
-                    .coerceAtLeast(0L)
-                c.durationMs = c.exoPlayer.duration
-                    .takeIf { it != C.TIME_UNSET }
-                    ?.coerceAtLeast(0L) ?: 0L
-            }
-            ticks++
-            if (ticks % 10 == 0 && c.exoPlayer.isPlaying) {
-                c.persist(
-                    livePos,
-                    c.exoPlayer.duration
-                        .takeIf { it != C.TIME_UNSET }
-                        ?.coerceAtLeast(0L) ?: 0L
-                )
-            }
-            // Stall watchdog: progress is the
-            // position MOVING while the player should be
-            // playing — playWhenReady set, not ended or
-            // idle, no error up, no resolve in flight, no
-            // resume choice holding playback. Anything else
-            // (paused, ended, held) resets the clock, so
-            // the watchdog can only fire on a stream that
-            // owes the viewer motion and gives none.
-            val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (c.exoPlayer.volume == 0f && c.volumeLevel > 0f) c.applyVolumeLegs(c.volumeLevel, c.boostMb, false)
-            val (nextWatchdog, watchdogAction) = c.watchdogState.evaluate(
-                nowMs = nowMs,
-                playing = c.exoPlayer.playWhenReady,
-                buffering = c.buffering || c.loading,
-                positionMs = livePos,
-                paused = c.explicitUserPaused,
-                defer = c.streamError != null ||
-                    c.resumePrompt != null || unlockPending != null,
-                explicitUserPaused = c.explicitUserPaused,
-                playbackSpeed = c.exoPlayer.playbackParameters.speed,
-                isLive = c.exoPlayer.isCurrentMediaItemLive
-            )
-            if (nextWatchdog.advanceProven &&
-                !c.watchdogState.advanceProven &&
-                c.servingSourceId != 0L) {
-                ExtensionBridge.noteAdvanceProof(
-                    c.servingSourceId)
-            }
-            c.watchdogState = nextWatchdog
-            when (watchdogAction) {
-                WatchdogAction.REPREPARE_SAME_LINK -> {
-                    val link = c.videos.getOrNull(c.currentIndex)
-                    if (link != null && !c.args.localMode) {
-                        c.playerNote =
-                            "Stream stopped loading — retrying"
-                        c.prepare(link, livePos, c.exoPlayer.playWhenReady)
-                    }
-                }
-                WatchdogAction.DROP_QUALITY -> {
-                    // 1080 -> 720 -> 480 before failover.
-                    val curH = c.exoPlayer.videoFormat
-                        ?.height ?: 1080
-                    val nextH = when {
-                        curH > 720 -> 720
-                        curH > 480 -> 480
-                        else -> 360
-                    }
-                    c.exoPlayer.trackSelectionParameters =
-                        c.exoPlayer.trackSelectionParameters
-                            .buildUpon()
-                            .setMaxVideoSize(
-                                nextH * 16 / 9, nextH)
-                            .build()
-                    c.playerNote =
-                        "Stream is slow — trying ${nextH}p"
-                    // In place: prepare clears
-                    // max size, undoing the drop. ABR
-                    // switches down without reprepare.
-                }
-                WatchdogAction.CANCEL_RESOLVE_AND_FAILOVER -> {
-                    c.pendingPickJob?.cancel()
-                    c.resolveJob?.cancel()
-                    c.loading = false
-                    c.buffering = false
-                    c.handleStall(blackStream = !c.firstFrameRendered)
-                }
-                WatchdogAction.TRY_DECODER_FALLBACK_KEEP_CLOCK -> {
-                    if (!c.softwareRetryUsed && !c.args.localMode) {
-                        c.softwareRetryUsed = true
-                        val link = c.videos.getOrNull(c.currentIndex)
-                        if (link != null) {
-                            val oldPlayer = c.exoPlayer
-                            val resumePos = oldPlayer.currentPosition.coerceAtLeast(0L)
-                            val newPlayer = c.buildPlayer(softwareDecoders = true)
-                            c.playerListenerRef?.let { l ->
-                                oldPlayer.removeListener(l)
-                                newPlayer.addListener(l)
-                            }
-                            c.exoPlayer = newPlayer
-                            c.prepare(link, resumePos, true)
-                            oldPlayer.release()
-                        }
-                    }
-                }
-                WatchdogAction.FAILOVER_NEXT_SERVER -> {
-                    c.handleStall(blackStream = !c.firstFrameRendered)
-                }
-                WatchdogAction.NONE -> Unit
-            }
-            // Tracks-ready settle: empty
-            // groups become settled-empty only after the
-            // playing settle window.
-            c.checkTracksSettle()
-            // Cue heal: selected-but-dead text
-            // track check, same half-second heartbeat.
-            c.checkSubtitleCueHeal()
-            // No-subtitle note: zero text tracks
-            // after the settle window, same heartbeat.
-            c.checkNoSubtitleNote()
-        }
-    }
-
-    // Sleep timer: the settings panel speaks in
-    // selections — 0 = Off, >0 = minutes, -1 = end of episode —
-    // and the chrome speaks in one line of text. A duration pick
-    // sets a fresh absolute end time (re-picking resets the
-    // clock); Off clears both shapes in one press.
-    c.sleepSelection = when {
-        c.sleepAtEpisodeEnd -> -1
-        c.sleepEndAtMs != null -> c.sleepMinutes
-        else -> 0
-    }
-    c.sleepLabel = when {
-        c.sleepAtEpisodeEnd -> "Sleep at end of episode"
-        c.sleepEndAtMs != null -> c.sleepRemainingMin?.let { "Sleep in $it min" } ?: "Sleep timer on"
-        else -> null
-    }
-
-    // Track sheet data — derived from the stream's REAL
-    // track list plus the current link's separate audio files.
-    // Nothing is offered that is not actually there.
-    c.currentLink = c.videos.getOrNull(c.currentIndex)
-    // The playing server's effective type (the one type
-    // truth): summary, panel note, hard suppression and
-    // the player note / Diagnostics all read this
-    // derivation. Local files have no server type — the
-    // panel keeps its "local" token for them.
-    c.currentEffectiveType = if (c.args.localMode) {
-        ""
-    } else {
-        c.currentLink?.let { c.currentEffectiveSubType(it, c.tracks) }
-            ?: ""
-    }
-    // Tracks ready: groups reported, or the
-    // empty-groups settle elapsed for THIS link. A bare
-    // non-null Tracks with no groups is not evidence of
-    // an empty subtitle list.
-    c.currentTracksKey = c.currentLink?.let {
-        "${c.args.mediaId}:${c.args.episodeNumber}|${it.url}#${c.currentIndex}"
-    }
-    c.tracksReady = c.tracks?.groups?.isNotEmpty() == true ||
-        (c.currentTracksKey != null &&
-            c.tracksSettledLinkKey == c.currentTracksKey)
-    // Every supported text track, as reported.
-    c.rawSubtitleOptions = c.tracks?.groups
-        ?.filter { it.type == C.TRACK_TYPE_TEXT }
-        ?.flatMapIndexed { gi, g ->
-            (0 until g.length)
-                .filter { g.isTrackSupported(it) }
-                .map { i ->
-                    val format = g.getTrackFormat(i)
-                        TrackOption(
-                        subtitleTrackLabel(format), g.isTrackSelected(i),
-                        g, i, format,
-                        // Snapshot key carries the playing
-                        // link (or "none"): group/index/
-                        // format ids recur across servers,
-                        // and a frozen snapshot must never
-                        // match the previous server's rows.
-                        key = "sub:" + subtitleSnapshotKey(
-                            c.currentLink, c.currentIndex
-                        ) + ":${g.mediaTrackGroup.id}:$i:" +
-                            (format.id ?: "")
-                    )
-                }
-        } ?: emptyList()
-    // Every subtitle track verbatim (
-    // show-fully): no dedupe, no source-default twin
-    // hiding, no one-per-language collapse — the
-    // panel lists each track, unknown included.
-    // Selection logic reads the same list unchanged.
-    c.subtitleOptions = c.rawSubtitleOptions
-    // While a separate audio file is merged in, IT is the audio —
-    // listing the embedded tracks would just describe that same
-    // file back, so the embedded list only shows for native audio.
-    c.embeddedAudioOptions = if (c.audioPick >= 0) {
-        emptyList()
-    } else {
-        // Every embedded audio track verbatim: no
-        // same-language twin collapse.
-        c.tracks?.groups
-                ?.filter { it.type == C.TRACK_TYPE_AUDIO }
-                ?.flatMapIndexed { gi, g ->
-                    (0 until g.length)
-                        .filter { g.isTrackSupported(it) }
-                        .map { i ->
-                            val format = g.getTrackFormat(i)
-                            TrackOption(
-                                audioTrackLabel(format), g.isTrackSelected(i),
-                                g, i, format, key = "aud:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
-                            )
-                        }
-                } ?: emptyList()
-    }
-    // External audio: every separate file verbatim.
-    // URL); same-language distinct files stay, disambiguated.
-    c.externalAudioOptions =
-        c.currentLink?.audioUrls?.mapIndexed { idx, entry ->
-            TrackOption(
-                label = separateAudioLabel(entry.first),
-                selected = c.audioPick == idx,
-                externalAudioIndex = idx,
-                key = "ext:$idx:${entry.first}"
-            )
-        } ?: emptyList()
-    c.streamInfoSummary = streamInfoPillSummary(c.tracks)
-    c.unsupportedAudioNote = unsupportedTrackSummary(c.tracks, C.TRACK_TYPE_AUDIO)
-    c.unsupportedSubtitleNote = unsupportedTrackSummary(c.tracks, C.TRACK_TYPE_TEXT)
-    // Resolution variants of the playing stream (Server
-    // tab): from Media3's track list only — no extra
-    // fetch for any server, playing or not.
-    // Effective pin height: a master+pin
-    // row playing pins its own height (Auto row =
-    // 0, pin cleared) on every road that prepared it
-    // — manual pick, failover, drain — without
-    // rewriting the viewer's remembered height; a
-    // plain stated row rides the remembered height.
-    c.effectiveVariantHeight = c.currentLink?.let {
-        if (it.hasMasterPin) {
-            it.masterPinHeight ?: 0
-        } else {
-            c.variantManualHeight
-        }
-    } ?: c.variantManualHeight
-    c.playingManifestHeights = remember(c.tracks, c.currentIndex, c.manifestTick) {
-        when (val manifest = c.exoPlayer.currentManifest) {
-            is HlsManifest -> manifest.multivariantPlaylist?.variants
-                ?.map { v ->
-                    if (v.format.height > 0) v.format.height
-                    else heightFromWidth(v.format.width)
-                }
-                ?.filter { it > 0 }.orEmpty()
-            is androidx.media3.exoplayer.dash.manifest.DashManifest ->
-                (0 until manifest.periodCount).flatMap { pi ->
-                    val period = manifest.getPeriod(pi)
-                    period.adaptationSets
-                        .filter { it.type == C.TRACK_TYPE_VIDEO }
-                        .flatMap { set -> set.representations }
-                        .map { rep ->
-                            if (rep.format.height > 0) rep.format.height
-                            else heightFromWidth(rep.format.width)
-                        }
-                }.filter { it > 0 }
-            else -> emptyList()
-        }
-    }
-    c.variantOptions = manifestVariantOptions(
-        c.tracks, c.effectiveVariantHeight,
-        c.playingManifestHeights
-    )
-    // Narrow audio watchdog: only while
-    // actually playing with position advancing and
-    // NO supported audio selected. Buffering/slow
-    // start never triggers it, and a selected track
-    // is never flipped by a timer.
-    LaunchedEffect(
-        c.isPlaying, c.currentIndex, c.audioPick,
-        c.audioIntentRevision, c.tracks
-    ) {
-        if (!c.isPlaying) return@LaunchedEffect
-        val link = c.videos.getOrNull(c.currentIndex)
-            ?: return@LaunchedEffect
-        val watchKey = link.url + "|" + c.currentIndex +
-            "|" + c.audioIntentRevision + "|" + c.audioPick
-        if (c.audioWatchdogKey == watchKey) {
-            return@LaunchedEffect
-        }
-        val startPos = c.exoPlayer.currentPosition
-        delay(2_500L)
-        if (!c.isPlaying ||
-            c.exoPlayer.playbackState != Player.STATE_READY ||
-            c.exoPlayer.currentPosition <= startPos + 500L
-        ) {
-            return@LaunchedEffect
-        }
-        val audioGroups = c.exoPlayer.currentTracks.groups
-            .filter { it.type == C.TRACK_TYPE_AUDIO }
-        val supportedSelected = audioGroups.any { g ->
-            (0 until g.length).any {
-                g.isTrackSelected(it) &&
-                    g.isTrackSupported(it)
-            }
-        }
-        if (supportedSelected) return@LaunchedEffect
-        c.audioWatchdogKey = watchKey
-        if (audioGroups.isEmpty() &&
-            link.audioUrls.isNotEmpty() && c.audioPick < 0
-        ) {
-            // Video-only item but a separate dub file
-            // exists: force-merge it, ignoring old
-            // original-audio memory for this intent.
-            val idx = dubAudioPickIndex(
-                link.audioUrls.map { it.first },
-                listOfNotNull(
-                    c.manualAudioLang?.takeIf { it != "orig" },
-                    c.prefAudioLang.takeIf { it.isNotBlank() }
-                )
-            ).takeIf { it >= 0 } ?: 0
-            c.audioPick = idx
-            c.mergeFallbackUsed = false
-            c.mergeHeardRetryUsed = false
-            c.prepare(
-                link,
-                maxOf(
-                    c.exoPlayer.currentPosition
-                        .coerceAtLeast(0L),
-                    c.pendingSeekMs
-                ),
-                c.exoPlayer.playWhenReady
-            )
-            return@LaunchedEffect
-        }
-        val firstSupported = audioGroups.firstNotNullOfOrNull { g ->
-            (0 until g.length).firstOrNull {
-                g.isTrackSupported(it)
-            }?.let { g to it }
-        }
-        if (firstSupported != null) {
-            c.exoPlayer.trackSelectionParameters =
-                c.exoPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(
-                        C.TRACK_TYPE_AUDIO, false
-                    )
-                    .setOverrideForType(
-                        TrackSelectionOverride(
-                            firstSupported.first
-                                .mediaTrackGroup,
-                            listOf(firstSupported.second)
-                        )
-                    )
-                    .build()
-        } else {
-            // No bridge async track-recovery trigger
-            // exists to call here (check:
-            // recoverMissingTracks is private to the
-            // extraction road) — say it plainly and
-            // leave the server choice to the viewer,
-            // never a silent server swap.
-            c.playerNote = "No audio track on this server"
-        }
-    }
-    // Re-apply the effective pin height once per link,
-    // when the new stream's variants land. Single-variant
-    // streams need no override (nothing to pin); the key
-    // is only claimed once a real choice existed, so a
-    // late-arriving variant list still gets its pick.
-    // Exact bitrate tapped on this link (or stated by
-    // its master+pin row): that exact track only.
-    c.effectiveVariantBitrate = c.currentLink?.let {
-        if (it.hasMasterPin &&
-            (it.masterPinHeight ?: 0) > 0
-        ) {
-            it.bitrate ?: 0
-        } else if (
-            c.variantManualBitrateLinkKey ==
-                c.currentTracksKey
-        ) {
-            c.variantManualBitrate
-        } else {
-            0
-        }
-    } ?: 0
-    c.effectiveVariantBitrateHeight =
-        c.currentLink?.let {
-            if (it.hasMasterPin &&
-                (it.masterPinHeight ?: 0) > 0
-            ) {
-                it.masterPinHeight ?: 0
-            } else if (
-                c.variantManualBitrateLinkKey ==
-                    c.currentTracksKey
-            ) {
-                c.variantManualBitrateHeight
-            } else {
-                c.effectiveVariantHeight
-            }
-        } ?: c.effectiveVariantHeight
-    LaunchedEffect(
-        c.tracks, c.currentIndex, c.effectiveVariantHeight,
-        c.effectiveVariantBitrate
-    ) {
-        if (c.effectiveVariantHeight <= 0 &&
-            c.effectiveVariantBitrate <= 0
-        ) {
-            return@LaunchedEffect
-        }
-        val linkKey = c.currentTracksKey
-            ?: return@LaunchedEffect
-        if (c.appliedVariantLinkKey == linkKey) {
-            return@LaunchedEffect
-        }
-        val options = videoVariantOptions(
-            c.tracks, c.effectiveVariantHeight
-        )
-        if (options.size <= 1) return@LaunchedEffect
-        // Exact bitrate/track when the tap stated one:
-        // no exact row yet = wait unclaimed, never pin
-        // the nearest bitrate (review blocker).
-        val target = if (c.effectiveVariantBitrate > 0) {
-            exactVariantOption(
-                options, c.effectiveVariantBitrateHeight,
-                c.effectiveVariantBitrate
-            )
-        } else {
-            options.firstOrNull { it.selected }
-        } ?: return@LaunchedEffect
-        val group = target.group ?: return@LaunchedEffect
-        c.appliedVariantLinkKey = linkKey
-        c.exoPlayer.trackSelectionParameters =
-            c.exoPlayer.trackSelectionParameters.buildUpon()
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                .setOverrideForType(
-                    TrackSelectionOverride(
-                        group.mediaTrackGroup,
-                        listOf(target.trackIndex)
-                    )
-                )
-                .build()
-    }
-    // Bandwidth-only master row playing: pin the
-    // EXACT-bitrate video track on the master once
-    // variants land (same claim discipline as the
-    // height pin above — a single-variant stream
-    // needs no override and stays unclaimed, and no
-    // exact track yet stays unclaimed too).
-    c.bandwidthPin = c.currentLink?.takeIf {
-        it.hasMasterPin && (it.masterPinHeight ?: 0) < 0
-    }?.bitrate ?: 0
-    LaunchedEffect(c.tracks, c.currentIndex, c.bandwidthPin) {
-        if (c.bandwidthPin <= 0) return@LaunchedEffect
-        val linkKey = c.currentTracksKey
-            ?: return@LaunchedEffect
-        if (c.appliedVariantLinkKey == linkKey) {
-            return@LaunchedEffect
-        }
-        val target = exactVideoTrackByBitrate(
-            c.tracks, c.bandwidthPin
-        ) ?: return@LaunchedEffect
-        c.appliedVariantLinkKey = linkKey
-        c.exoPlayer.trackSelectionParameters =
-            c.exoPlayer.trackSelectionParameters.buildUpon()
-                .setOverrideForType(
-                    TrackSelectionOverride(
-                        target.first.mediaTrackGroup,
-                        listOf(target.second)
-                    )
-                )
-                .build()
-    }
-    c.audioOptions = buildList {
-        if (c.currentLink?.audioUrls?.isNotEmpty() == true) {
-            // Embedded rows ARE the video's own audio,
-            // so no synthetic Original row beside them;
-            // Original appears only while a separate
-            // file is merged in (embedded list hidden)
-            // as the way back.
-            // embedded is the same choice — the
-            // in-stream track wins, no twin row.
-            if (c.audioPick >= 0) {
-                add(
-                    TrackOption(
-                        label = "Original audio (in the video)",
-                        selected = false,
-                        externalAudioIndex = -1,
-                        key = "ext:-1:original"
-                    )
-                )
-            }
-            // Every separate file shows, even beside a
-            // same-language embedded track.
-            addAll(c.externalAudioOptions)
-        }
-        addAll(c.embeddedAudioOptions)
-    }
-
-    // The settings sheet's two summary rows (study A12, ):
-    // "Audio — {what's playing}" and "Subtitles — {what's chosen}",
-    // each naming its current value before it is opened.
-    c.currentAudioLabel = when {
-        c.audioPick >= 0 -> c.externalAudioOptions
-            .firstOrNull { it.externalAudioIndex == c.audioPick }?.label
-            ?: "Separate audio file"
-        else -> c.embeddedAudioOptions.firstOrNull { it.selected }?.label
-            ?: c.currentLink?.audioUrls?.singleOrNull()?.first
-                ?.takeIf { it.isNotBlank() }
-            ?: if (c.currentLink?.audioUrls?.isNotEmpty() == true) {
-                "Audio track"
-            } else if (c.tracksReady && c.embeddedAudioOptions.size == 1) {
-                // One verified track, language unstated:
-                // say so plainly, never a bare "Default"
-                // that reads like a missing choice.
-                "One audio track (language not stated)"
-            } else {
-                "Default"
-            }
-    }
-    // Honest summary: never claim soft subs
-    // the stream doesn't carry. Hard server (effective
-    // type) / settled-empty text tracks say so; "first
-    // soft sub" only when a soft track exists. Off outranks
-    // the empty claim: the viewer's own choice is the
-    // summary, and the panel note names the empty list —
-    // hiding Off behind "None" is how it trapped.
-    // Precedence (review blocker): manual track and
-    // Off are the viewer's choice and outrank a hard /
-    // settled-none server claim; the show's remembered
-    // Off counts unless a manual pick this session
-    // superseded it. One pure helper, exact fixtures.
-    c.currentSubLabel = subtitleSummaryLabel(
-        hardSubbed = c.currentEffectiveType == "hard",
-        subPref = c.subPref,
-        intentOff = c.subtitleIntentOff(),
-        manualThisSession = c.manualSubtitleThisSession,
-        tracksReady = c.tracksReady,
-        selectedLabel = c.subtitleOptions
-            .firstOrNull { it.selected }?.label,
-        hasOptions = c.subtitleOptions.isNotEmpty(),
-        hasStatedFiles =
-            c.currentLink?.subtitleUrls?.isNotEmpty()
-                == true
-    )
-
-    // Effective quality types: parsed
-    // type, else the link's own files, else — current
-    // link only — the embedded tracks this stream
-    // reported, else the remembered type for this
-    // source+server. Embedded evidence is read only while
-    // the video's OWN audio plays (audioPick < 0): a
-    // merged separate dub file would otherwise "prove"
-    // Dub for a soft-sub server.
-    c.embeddedAudioLangs = if (c.audioPick < 0) {
-        c.tracks?.groups
-            ?.filter { it.type == C.TRACK_TYPE_AUDIO }
-            ?.flatMap { g ->
-                (0 until g.length).map { i ->
-                    val format = g.getTrackFormat(i)
-                    format.language ?: format.label ?: ""
-                }
-            } ?: emptyList()
-    } else {
-        emptyList()
-    }
-    c.qualityTypes = c.videos.mapIndexed { idx, link ->
-        effectiveSubType(
-            link = link,
-            embeddedTextTracks = idx == c.currentIndex &&
-                c.audioPick < 0 && c.subtitleOptions.isNotEmpty(),
-            embeddedAudioLangs = if (idx == c.currentIndex) {
-                c.embeddedAudioLangs
-            } else {
-                emptyList()
-            },
-            remembered = c.rememberedQualityTypes[
-                qualityTypeMemoryKey(
-                    c.activeSourceName, link.quality, link.url
-                )
-            ] ?: ""
-        )
-    }
-    // Take the type from embedded check: when the playing
-    // link's type was unknown to the source's words but
-    // its own tracks proved it, remember it for this
-    // source+server. Never from a manual pick.
-    c.currentQualityType = c.qualityTypes.getOrNull(c.currentIndex)
-    LaunchedEffect(
-        c.currentQualityType, c.currentLink?.quality,
-        c.activeSourceName, c.currentIndex
-    ) {
-        val link = c.currentLink ?: return@LaunchedEffect
-        val type = c.currentQualityType ?: return@LaunchedEffect
-        if (link.subType.isNotEmpty() || type.isEmpty()) {
-            return@LaunchedEffect
-        }
-        // Only embedded-track check teaches: the link's own
-        // files / an old memory re-deriving itself must not
-        // refresh the entry as if newly proven.
-        val fromEmbedded = link.subtitleUrls.isEmpty() &&
-            link.audioUrls.none { audioTrackIsDub(it.first) }
-        if (!fromEmbedded) return@LaunchedEffect
-        // A manual intent recorded while the type was
-        // unstated takes the proved type for its own row.
-        c.playbackIntent?.takeIf { intent ->
-            intent.type.isEmpty() &&
-                intent.server.isNotBlank() &&
-                intent.server.equals(
-                    intentServerName(link, type),
-                    ignoreCase = true
-                ) &&
-                intent.resolution == videoLinkResolution(link)
-        }?.let { c.persistPlaybackIntent(it.copy(type = type)) }
-        val key = qualityTypeMemoryKey(
-            c.activeSourceName, link.quality, link.url
-        )
-        if (c.rememberedQualityTypes[key] == type) {
-            return@LaunchedEffect
-        }
-        val updated = (c.rememberedQualityTypes + (key to type))
-            .entries.toList().takeLast(200)
-            .associate { it.key to it.value }
-        c.rememberedQualityTypes = updated
-        c.prefs.edit()
-            .putString(
-                "player_quality_type_memory",
-                encodeQualityTypeMemory(updated)
-            )
-            .apply()
-    }
-
-    // Skip intervals, length-matched against the stream's real
-    // duration: until the duration is known the
-    // raw results match NOTHING — an unverifiable timestamp is
-    // never acted on. The active interval is the one the play
-    // head sits inside right now.
-    c.skipMatched = remember(c.skipRaw, c.durationMs) {
-        if (c.durationMs > 0) {
-            com.xanyme.app.data.SkipTimes.match(c.skipRaw, c.durationMs / 1000.0)
-        } else {
-            emptyList()
-        }
-    }
-    // (Defect 5 corrected): the pill serves the
-    // OPENING and ENDING songs only — recap intervals stay
-    // matched (the seek bar still marks them) but never
-    // raise the pill; the the rule is Skip OP / Skip ED.
-    c.activeSkip = com.xanyme.app.data.SkipTimes.activeAt(
-        c.skipMatched.filter { it.type != "recap" },
-        c.positionMs / 1000.0
-    )
-    // When the pill's interval ends while the pill holds focus,
-    // focus goes home to the seek bar — it never dies with the
-    // pill (see skipPillFocused).: the pill
-    // only exists while the controls show, so the seek bar is
-    // claimed only then; with controls hidden the anchor
-    // already holds focus (anchorParked) and a claim here
-    // would target a disposed seek bar.
-    LaunchedEffect(c.activeSkip) {
-        if (c.activeSkip != null) c.lastSkip = c.activeSkip
-        if (c.activeSkip == null && c.skipPillFocused) {
-            c.skipPillFocused = false
-            if (c.controlsVisible) c.seekGate.claim()
-        }
-    }
-    LaunchedEffect(c.activeSkip?.let { "${it.type}:${it.startSec}:${it.endSec}" }) {
-        val iv = c.activeSkip
-        if (iv == null) {
-            c.skipAutoWindow = false
-            c.skipWindowKey = null
-            return@LaunchedEffect
-        }
-        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
-        if (key == c.skipWindowKey) return@LaunchedEffect
-        c.skipWindowKey = key
-        if (c.autoSkipFor(iv.type) ||
-            c.prefSkipMode == PlayerPrefs.SKIP_MODE_OFF
-        ) {
-            return@LaunchedEffect
-        }
-        c.skipAutoWindow = true
-        var remainingMs = 10_000L
-        var lastTick = android.os.SystemClock.uptimeMillis()
-        while (remainingMs > 0L) {
-            kotlinx.coroutines.delay(50L)
-            val now = android.os.SystemClock.uptimeMillis()
-            if (c.isPlayingNow) remainingMs -= (now - lastTick)
-            lastTick = now
-        }
-        c.skipAutoWindow = false
-        if (c.skipPillFocused && !c.controlsVisibleNow) {
-            c.skipPillFocused = false
-            if (c.isTv) c.controlsAnchorGate.claim()
-        }
-    }
-    // Focus guarantee during the window (fresh review):
-    // OK must work whether controls were up or down at
-    // segment start. Controls hidden + window open + no
-    // overlay = Skip holds focus. Controls auto-hiding
-    // mid-window re-runs this and claims Skip; a panel
-    // closing mid-window does too. Deliberate Down off
-    // the pill does not re-run it (no key change), so
-    // escape stays escape.
-    LaunchedEffect(
-        c.skipAutoWindow, c.controlsVisible, c.settingsOpen,
-        c.sourcesOpen, c.episodesOpen, c.nextCardVisible, c.screenLocked
-    ) {
-        if (c.isTv && c.skipAutoWindow && !c.controlsVisible &&
-            !c.screenLocked && !c.settingsOpen && !c.sourcesOpen &&
-            !c.episodesOpen && !c.nextCardVisible &&
-            !c.skipGate.isFocused
-        ) {
-            c.skipGate.claim(1_500L)
-        }
-    }
-    LaunchedEffect(
-        c.activeSkip, c.prefAutoSkipOp, c.prefAutoSkipEd,
-        c.prefSkipMode, c.isPlaying
-    ) {
-        val iv = c.activeSkip ?: return@LaunchedEffect
-        if (!c.autoSkipFor(iv.type) || !c.isPlaying) return@LaunchedEffect
-        val key = "${iv.type}:${iv.startSec}:${iv.endSec}"
-        // Auto once (Patch F3) skips the first entry per
-        // episode open — the shipped behaviour; Auto
-        // skips every entry. This effect is keyed by the
-        // active segment, so Auto cannot loop in place.
-        if (c.prefSkipMode == PlayerPrefs.SKIP_MODE_AUTO_ONCE) {
-            if (key in c.autoSkippedKeys) return@LaunchedEffect
-            c.autoSkippedKeys = c.autoSkippedKeys + key
-        }
-        // Landing pad + clamp in one place (SkipTimes.landingMs).
-        val endMs = com.xanyme.app.data.SkipTimes.landingMs(iv, c.durationMs)
-        c.exoPlayer.seekToSkipLanding(endMs)
-        c.positionMs = endMs
-        c.playerNote = when (iv.type) {
-            "op", "mixed-op" -> "Skipped intro"
-            "ed", "mixed-ed" -> "Skipped ending"
-            else -> "Skipped"
-        }
-    }
-    LaunchedEffect(Unit) { c.lightsUp = true }
-    val lightsAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (c.lightsUp) 0f else 1f,
-        // Patch D: 250 ms On, 80 ms Reduced, snap Off —
-        // never delays the first frame in any mode.
-        animationSpec = com.xanyme.app.ui.theme.XMotion
-            .exit(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
-        label = "lightsDown"
-    )
-    c.lightsAlpha = lightsAlpha
-
-    // Material 3 chrome motion: the controls used to
-    // SNAP — composed and disposed by a bare `if`, no
-    // transition at all (the the "no smoothness, no
-    // animations"). The PHONE chrome rides one animated progress
-    // on the M3 tokens (300 ms Emphasized Decelerate in,
-    // 200 ms Emphasized Accelerate out): the top bar fades and
-    // settles down 16dp, the bottom bar fades and rises 16dp,
-    // the centre cluster fades and scales from 96%. The
-    // composition lingers for the exit (chromeMounted) — the
-    // same linger the lights-down layer uses — and the focus
-    // machinery is untouched: the anchor parks the moment
-    // controlsVisible flips, exactly as before; a fading bar
-    // never holds focus hostage. The TV chrome's visibility
-    // rides the transitions pack's TvPlayerChrome instead
-    // ; [chromeWanted]
-    // is the one visibility truth both motions read.
-    // Phone: player chrome never shows under an
-    // open panel — seek bar, doors and centre controls
-    // bleeding around/through the sheet was the overlap
-    // in the the video. Closing the panel brings the
-    // chrome back (controlsVisible never flipped). TV
-    // chrome behaviour is unchanged.
-    c.chromeWanted = c.controlsVisible && !c.nextCardVisible && !c.screenLocked && !inPip && !c.loading && c.streamError == null && c.resumePrompt == null && !c.externalReturnAskOpen && !c.externalBounceOpen && !c.externalBounceOpen && c.externalMessage == null && c.externalPickerChoices == null &&
-        (c.isTv || (!c.settingsOpen && !c.episodesOpen && !c.sourcesOpen))
-    LaunchedEffect(c.chromeWanted, c.settingsOpen, c.sourcesOpen, c.episodesOpen, c.isTv) {
-        if (c.isTv && c.chromeWanted && !c.settingsOpen &&
-            !c.sourcesOpen && !c.episodesOpen && !c.nextCardVisible &&
-            // Key-wake during the skip window must not
-            // steal focus off Skip (fresh review).
-            !(c.skipAutoWindow && c.skipPillFocused)
-        ) {
-            // Verified + bounded retry: covers
-            // EVERY panel close — settings (exit linger),
-            // quality/audio/subs (settings sections),
-            // episodes and sources (same-frame unmount) —
-            // manual, Back and the 15 s auto-close alike,
-            // because all of them flip these same flags.
-            claimFocusVerified(c.seekGate) {
-                c.chromeWantedNow && !c.settingsOpenNow &&
-                    !c.sourcesOpenNow && !c.episodesOpenNow &&
-                    !c.nextCardNow && !c.pillFocusedNow &&
-                    !(c.skipWindowNow && c.skipFocusedNow)
-            }
-        }
-    }
-    // : the skip pill rides the chrome now, so
-    // hiding the controls (tap off, 5 s auto-hide, lock, PiP,
-    // loading/error/resume) hides the pill in the same frame.
-    // A hidden pill must never hold or steal D-pad focus: if
-    // it held focus, hand it to the always-composed anchor
-    // (the controls-hidden resting place — anchorParked also
-    // claims it on tap-off/auto-hide; this covers the hides
-    // anchorParked does not, e.g. loading while controls were
-    // up). Overlays that own focus (settings/episodes/sources,
-    // next card, resume prompt) are never stolen from — the
-    // pill is gated off under them already, so it cannot be
-    // the focused node then. The pill never claims focus on
-    // reappear; controls returning claim the seek
-    // bar via the effect above.
-    LaunchedEffect(c.chromeWanted) {
-        if (!c.chromeWanted) c.tvPillFocused = false
-    }
-    LaunchedEffect(c.chromeWanted) {
-        if (!c.chromeWanted && c.skipPillFocused && !c.skipAutoWindow) {
-            c.skipPillFocused = false
-            if (c.isTv && !c.settingsOpen && !c.sourcesOpen &&
-                !c.episodesOpen && !c.nextCardVisible &&
-                c.resumePrompt == null
-            ) {
-                c.controlsAnchorGate.claim()
-            }
-        }
-    }
-    LaunchedEffect(c.chromeWanted) {
-        if (c.chromeWanted) {
-            c.chromeMounted = true
-        } else if (!c.isTv) {
-            // Phone one-visibility truth: no
-            // lingering invisible-but-tappable chrome —
-            // Back/Source/Settings/transport show and
-            // hide together with the tap, stable shape.
-            c.chromeMounted = false
-        } else {
-            delay(
-                com.xanyme.app.ui.theme.MotionPolicy
-                    .durationFor(
-                        com.xanyme.app.ui.theme.XMotion.mode,
-                        com.xanyme.app.ui.theme.MotionPolicy.FOCUS_MS
-                    ).toLong()
-            )
-            c.chromeMounted = false
-        }
-    }
-    // The player note's own alpha:
-    // a failover / playing note must stay readable
-    // when the controls auto-hide — it used to ride
-    // chromeProgress inside the chrome block, so the very
-    // news it carried faded with the bars. Lock and PiP
-    // still suppress it (only Unlock shows on a locked
-    // screen); loading/error/resume keep their own words.
-    val playerNoteAlpha by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (c.playerNote != null && !c.screenLocked &&
-            !inPip && !c.loading && c.streamError == null &&
-            c.resumePrompt == null &&
-            !c.externalReturnAskOpen && !c.externalBounceOpen && c.externalMessage == null &&
-            c.externalPickerChoices == null
-        ) {
-            1f
-        } else {
-            0f
-        },
-        animationSpec = com.xanyme.app.ui.theme.XMotion
-            .enter(com.xanyme.app.ui.theme.MotionPolicy.ACCENT_MS),
-        label = "playerNote"
-    )
-    c.playerNoteAlpha = playerNoteAlpha
-    // Patch D player controls: fade token (240 in /
-    // 160 out, Reduced 80, Off snap); travel below is
-    // gated to On. Input/play/seek never wait on it.
-    val chromeProgress by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (c.chromeWanted) 1f else 0f,
-        animationSpec = if (c.chromeWanted) {
-            com.xanyme.app.ui.theme.XMotion.enter(
-                com.xanyme.app.ui.theme.MotionPolicy
-                    .PLAYER_ENTER_MS
-            )
-        } else {
-            com.xanyme.app.ui.theme.XMotion.exit(
-                com.xanyme.app.ui.theme.MotionPolicy
-                    .PLAYER_EXIT_MS
-            )
-        },
-        label = "playerChrome"
-    )
-    c.chromeProgress = chromeProgress
-    LaunchedEffect(c.settingsOpen, c.isTv) {
-        if (c.settingsOpen) {
-            c.panelMounted = true
-        } else if (c.isTv) {
-            c.panelMounted = false
-        } else {
-            delay(
-                com.xanyme.app.ui.theme.MotionPolicy
-                    .durationFor(
-                        com.xanyme.app.ui.theme.XMotion.mode,
-                        com.xanyme.app.ui.theme.MotionPolicy
-                            .PLAYER_EXIT_MS
-                    ).toLong()
-            )
-            c.panelMounted = false
-        }
-    }
-    val panelProgress by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (c.settingsOpen) 1f else 0f,
-        animationSpec = if (c.settingsOpen) {
-            com.xanyme.app.ui.theme.XMotion.enter(
-                com.xanyme.app.ui.theme.MotionPolicy.SHEET_MS
-            )
-        } else {
-            com.xanyme.app.ui.theme.XMotion.exit(
-                com.xanyme.app.ui.theme.MotionPolicy
-                    .PLAYER_EXIT_MS
-            )
-        },
-        label = "playerPanel"
-    )
-    c.panelProgress = panelProgress
-    PlayerContent(c)
 }
