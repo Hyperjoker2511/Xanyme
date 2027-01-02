@@ -215,10 +215,10 @@ class StreamWalkPolicyTest {
         // + later 10 inside a ~35s walk; slow servers
         // cut to pending sooner, hand tap keeps full.
         assertEquals(8_000L, p.HOSTER_LIST_MS)
-        assertEquals(12_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
-        assertEquals(27_000L, p.WALK_MANUAL_MS)
-        assertEquals(35_000L, p.WALK_EXTENDED_MS)
+        assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(12_000L, p.WALK_MANUAL_MS)
+        assertEquals(20_000L, p.WALK_EXTENDED_MS)
         assertTrue(
             p.HOSTER_LIST_MS + p.FIRST_CANDIDATE_MS +
                 p.LATER_CANDIDATE_MS <= p.WALK_EXTENDED_MS
@@ -764,7 +764,7 @@ class StreamWalkPolicyTest {
         // Source extraction bound (9.5s shape) fits
         // every leg, manual and background.
         val sourceMs = 9_500L
-        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
         assertEquals(1_500L, p.POST_PROCESS_RESERVE_MS)
         // 1.23.27: extraction always leaves the
         // resolve reserve (4s manual) inside the

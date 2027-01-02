@@ -2069,6 +2069,13 @@ internal fun PlayerSettingsPanel(
             androidx.compose.foundation.lazy.LazyColumn(
                 state = panelListState,
                 modifier = Modifier
+                    // Opaque list ground (1.23.32
+                    // ghost): recycled rows scroll
+                    // over solid surface, never over
+                    // the video/previous frame.
+                    .background(
+                        PlayerOverlayColors.Surface
+                    )
                     .clip(androidx.compose.ui.graphics.RectangleShape)
                     .focusRestorer()
             ) {
@@ -6486,6 +6493,10 @@ internal fun TvEpisodesPanel(
 internal fun TvSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
+    // Truthful label (1.23.32): active != playing.
+    // "Playing" only after first frame; while the
+    // spinner runs the active source is "Trying".
+    activePlaying: Boolean = false,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit = {},
     onActivity: () -> Unit = {}
@@ -6719,7 +6730,7 @@ internal fun TvSourcesPanel(
                         }
                         if (active) {
                             Text(
-                                "Playing",
+                                if (activePlaying) "Playing" else "Trying\u2026",
                                 color = if (rowFocused) Color(0xFF0B0B10) else accent,
                                 fontSize = su(14f),
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold
@@ -6744,6 +6755,7 @@ internal fun TvSourcesPanel(
 internal fun PhoneEpisodesPanel(
     episodeNumbers: List<Int>,
     currentEpisode: Int,
+    activePlaying: Boolean = false,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
@@ -6828,7 +6840,7 @@ internal fun PhoneEpisodesPanel(
                         )
                         if (current) {
                             Text(
-                                "Playing",
+                                if (activePlaying) "Playing" else "Trying\u2026",
                                 color = Color(0xFFAAAAAA),
                                 fontSize = 14.sp
                             )
@@ -6844,6 +6856,7 @@ internal fun PhoneEpisodesPanel(
 internal fun PhoneSourcesPanel(
     options: List<PlayerSourceOption>,
     activeKey: String?,
+    activePlaying: Boolean = false,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
     onActivity: () -> Unit = {}
@@ -6940,7 +6953,7 @@ internal fun PhoneSourcesPanel(
                         }
                         if (active) {
                             Text(
-                                "Playing",
+                                if (activePlaying) "Playing" else "Trying\u2026",
                                 color = AccentStore.currentOnDark.color,
                                 fontSize = 14.sp,
                                 fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold

@@ -3108,12 +3108,12 @@ internal fun PlayerCore(
                                 "servers \u00b7 " +
                                 "${progress.ready} " +
                                 "ready" +
-                                if (progress.failed >
-                                    0
+                                if (progress.total >
+                                    progress.ready
                                 ) {
                                     " \u00b7 " +
-                                        "${progress.failed}" +
-                                        " failed"
+                                        "${progress.total - progress.ready}" +
+                                        " tap to try"
                                 } else {
                                     ""
                                 }
@@ -16193,10 +16193,11 @@ internal fun PlayerCore(
                                             bitrate = variant
                                                 .bitrate ?: 0
                                         )
-                                    }.filter {
-                                        it.height > 0 ||
-                                            it.bitrate > 0
                                     }
+                                    // Show all it gives
+                                    // (1.23.32): title-only
+                                    // stated variants show
+                                    // too, never filtered.
                                 }
                         }
                     },
@@ -16913,6 +16914,7 @@ internal fun PlayerCore(
                 TvSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
+                    activePlaying = firstFrameRendered,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -16921,6 +16923,7 @@ internal fun PlayerCore(
                 PhoneSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
+                    activePlaying = firstFrameRendered,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -16947,6 +16950,7 @@ internal fun PlayerCore(
                 PhoneEpisodesPanel(
                     episodeNumbers = episodeNumbers,
                     currentEpisode = episodeNumber,
+                    activePlaying = firstFrameRendered,
                     onSelect = { n ->
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)

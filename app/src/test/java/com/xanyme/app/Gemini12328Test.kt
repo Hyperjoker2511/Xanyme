@@ -121,9 +121,9 @@ class Gemini12328Test {
     @Test fun budgetsShortenedManualFullJoinFree() {
         val p = StreamWalkPolicy
         assertEquals(8_000L, p.HOSTER_LIST_MS)
-        assertEquals(12_000L, p.FIRST_CANDIDATE_MS)
-        assertEquals(10_000L, p.LATER_CANDIDATE_MS)
-        assertEquals(35_000L, p.WALK_EXTENDED_MS)
+        assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
+        assertEquals(8_000L, p.LATER_CANDIDATE_MS)
+        assertEquals(20_000L, p.WALK_EXTENDED_MS)
         assertEquals(18_000L, p.MANUAL_PENDING_MS)
         assertEquals(30_000L, p.MANUAL_PENDING_TOTAL_MS)
         // Load-all join (<=5s) not charged to the tap.

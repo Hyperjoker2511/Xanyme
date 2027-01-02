@@ -51,9 +51,9 @@ class SharedPathFingerprintGuardTest {
     @Test fun engineBudgetsAndUnionFingerprint() {
         assertHas(
             "src/main/java/com/xanyme/app/data/StreamEngine.kt",
-            "MANUAL_DEADLINE_MS = 35_000L",
-            "FIRST_HOSTER_CAP_MS = 12_000L",
-            "LATER_HOSTER_CAP_MS = 10_000L",
+            "MANUAL_DEADLINE_MS = 20_000L",
+            "FIRST_HOSTER_CAP_MS = 9_000L",
+            "LATER_HOSTER_CAP_MS = 8_000L",
             "SERIAL_FALLBACK_DEFAULT = true",
             "Union-only Quality rows",
             "row count can only grow"
@@ -61,7 +61,7 @@ class SharedPathFingerprintGuardTest {
         assertHas(
             "src/main/java/com/xanyme/app/data/StreamWalkPolicy.kt",
             "HOSTER_LIST_MS = 8_000L",
-            "WALK_MANUAL_MS = 27_000L",
+            "WALK_MANUAL_MS = 12_000L",
             "DRAIN_TOTAL_MS = 60_000L",
             "REMAINING_HOSTER_MS = 18_000L",
             "MANUAL_PENDING_MS = 18_000L",

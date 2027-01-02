@@ -105,7 +105,8 @@ fun DownloadsScreen(
         val episodes = items
             .filter {
                 it.mediaId == item.mediaId && it.state == DownloadState.DONE &&
-                    !it.localPath.isNullOrBlank()
+                    !it.localPath.isNullOrBlank() &&
+                    java.io.File(it.localPath!!).exists()
             }
             .sortedBy { it.episodeNumber }
             .map {

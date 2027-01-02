@@ -64,13 +64,13 @@ object StreamWalkPolicy {
     const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
     /** Manual extraction walk (after the list): 12+10+5
      *  inside the ~35s total (1.23.29 shortened walk). */
-    const val WALK_MANUAL_MS = 27_000L
+    const val WALK_MANUAL_MS = 12_000L
     /** Manual total deadline incl. the 8s list. */
     const val WALK_EXTENDED_MS = StreamEngine.MANUAL_DEADLINE_MS
     const val WALK_BACKGROUND_MS = 24_000L
-    const val BRIDGE_MANUAL_MS = 38_000L
+    const val BRIDGE_MANUAL_MS = 24_000L
     const val BRIDGE_BACKGROUND_MS = 27_000L
-    const val PLAYER_VIDEO_ATTEMPT_MS = 39_000L
+    const val PLAYER_VIDEO_ATTEMPT_MS = 25_000L
     const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
     /** Per-server budget on the manual Quality surface
      *  (drain + hand pick of a pending server). */

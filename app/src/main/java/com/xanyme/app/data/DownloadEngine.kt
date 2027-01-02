@@ -264,6 +264,12 @@ object DownloadEngine {
                     return@launch
                 }
                 if (cancelled.contains(base.id)) return@launch
+                if (video.audioTracks.isNotEmpty()) {
+                    insertFailed(base, source.name,
+                        "This server keeps sound in a separate file, so the download would be silent — pick another server to download",
+                        "Separate audio tracks: " + video.audioTracks.map { it.lang })
+                    return@launch
+                }
                 insertResolved(rowFromVideo(StoredDownload(base, source.name, "", emptyList(), emptyList(), null), video, source))
             } finally {
                 resolving.remove(key)
@@ -340,6 +346,12 @@ object DownloadEngine {
                             return@launch
                         }
                         if (cancelled.contains(base.id)) return@launch
+                        if (link.audioUrls.isNotEmpty()) {
+                            insertFailed(base, out.sourceName,
+                                "This server keeps sound in a separate file, so the download would be silent — pick another server to download",
+                                "Separate audio: " + link.audioUrls.map { it.first })
+                            return@launch
+                        }
                         insertResolved(
                             StoredDownload(
                                 item = base.copy(sourceId = out.sourceId.toString()),
@@ -608,6 +620,9 @@ object DownloadEngine {
     private suspend fun performTransfer(row: StoredDownload, allowReResolve: Boolean, resumeAttemptsLeft: Int = 2) {
         val ctx = appContext ?: throw IllegalStateException("DownloadEngine not initialised")
         val dir = DownloadStore.itemDir(ctx, row.item.id).apply { mkdirs() }
+        if (dir.usableSpace in 1 until 200L * 1024 * 1024) {
+            throw java.io.IOException("Not enough storage left to download — free some space and tap Retry")
+        }
         touchProgress(row.item.id)
         try {
             val isHls = sniffIsHls(row)
@@ -750,6 +765,10 @@ object DownloadEngine {
                 return@executeTracked
             }
             if (!res.isSuccessful) throw HttpStatus(res.code)
+            val ctype = res.header("Content-Type")?.lowercase().orEmpty()
+            if (ctype.contains("text/html")) {
+                throw java.io.IOException("The server sent a web page instead of the video — tap Retry")
+            }
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
             val appending = existing > 0 && res.code == 206
             val total = if (body.contentLength() > 0) {
@@ -781,6 +800,9 @@ object DownloadEngine {
                         }
                     }
                 }
+            }
+            if (total > 0 && written < total) {
+                throw java.io.IOException("Download stopped early ($written of $total bytes) — tap Retry to continue")
             }
             if (target.exists()) target.delete()
             if (!part.renameTo(target)) {
@@ -949,9 +971,11 @@ object DownloadEngine {
                 // (1.22.67); old rows fall back to headers.
                 val subHeaders = row.subtitleHeaders
                     .ifEmpty { row.headers }
-                client.newCall(buildRequest(url, subHeaders)).execute().use { res ->
-                    if (!res.isSuccessful) return@use
-                    val body = res.body ?: return@use
+                if (cancelled.contains(row.item.id)) throw CancellationException("cancelled")
+                touchProgress(row.item.id)
+                executeTracked(row.item.id, client, buildRequest(url, subHeaders)) { res ->
+                    if (!res.isSuccessful) return@executeTracked
+                    val body = res.body ?: return@executeTracked
                     body.byteStream().use { input ->
                         file.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
                     }

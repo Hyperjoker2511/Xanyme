@@ -2458,7 +2458,10 @@ object ExtensionBridge {
             outcome.errors.all {
                 StreamWalkPolicy.isTimeoutFailure(it)
             }
-        if (!rateLimited && !neverTried && !timedOut &&
+        // Details listing failure: no health
+        // strike (1.23.32) — listing is not a tap.
+        if (!detailsOnly && !rateLimited &&
+            !neverTried && !timedOut &&
             !outcome.deadlineDeferred
         ) {
             SourceHealth.recordServerOutcome(
@@ -2586,7 +2589,8 @@ object ExtensionBridge {
             .map { it.first }
             .filter {
                 val slot = hosterKey(it)
-                slot !in pending.deferredOnlyKeys &&
+                (includeFailedServers ||
+                    slot !in pending.deferredOnlyKeys) &&
                     slot !in failedKeys &&
                     pending.ledger.stateOf(slot) !in
                         setOf(
@@ -2962,13 +2966,22 @@ object ExtensionBridge {
                             pending.restoreFront(hoster)
                         }
                         else -> {
-                            failedCount.incrementAndGet()
-                            pending.markFailed(
-                                hoster,
-                                outcome.dropped
-                                    .firstOrNull()
-                                    ?.verdict
-                            )
+                            // 1.23.32: a DETAILS failure
+                            // is not a dead server. The
+                            // extension's getVideoList
+                            // is full extraction for
+                            // AnimeX-shaped sources;
+                            // marking failed made the
+                            // same 8 stick forever and
+                            // auto fill never re-asked.
+                            // Leave it tappable pending
+                            // (deferredOnly stops auto
+                            // re-ask hammering; manual
+                            // Load all / tap re-asks
+                            // fresh). Not counted failed.
+                            pending.restoreFront(hoster)
+                            pending.deferredOnlyKeys +=
+                                hosterKey(hoster)
                             noteRateLimitScoped(
                                 pending.source, hoster,
                                 outcome.errors,
@@ -3008,9 +3021,11 @@ object ExtensionBridge {
                             }
                         }
                     }
+                    // 1.23.32: details failure parks no
+                    // dropped row — server stays a
+                    // tappable pending row, not failed.
                     if (live() &&
-                        (outcome.videos.isNotEmpty() ||
-                            outcome.dropped.isNotEmpty())
+                        outcome.videos.isNotEmpty()
                     ) {
                         // Park playable videos alone; a
                         // dropped row only when nothing
@@ -7080,7 +7095,7 @@ object ExtensionBridge {
                     postProcessWillRun = !detailsOnly &&
                         (expandAuto || resolveAllVariants),
                     manual = manual,
-                    resolveWillRun =
+                    resolveWillRun = !detailsOnly &&
                         source is AnimeHttpSource
                 ),
                 "server ${hoster.hosterName}",
@@ -7127,7 +7142,20 @@ object ExtensionBridge {
             } else {
                 null
             }
-            if (repaired == null) {
+            // 1.23.32: half the shown servers can't
+            // run is core failure, not an honest-fail
+            // list. One fresh retry for every
+            // extraction failure except 429 (never
+            // hammer a rate limit): refused/500/
+            // link-shape/no-answer under parallel
+            // details load often answers serially
+            // on the retry, like a tap in other
+            // apps. Repaired address when scheme
+            // crash gave one, else original hoster
+            // exactly as stated.
+            if (SourceRateGate.isRateLimited(t) ||
+                remainingMs() < 3_000L
+            ) {
                 return HosterOutcome(
                     hoster.hosterName, emptyList(),
                     listOf(
@@ -7140,6 +7168,7 @@ object ExtensionBridge {
                     identity = hosterIdentityOf(hoster)
                 )
             }
+            kotlinx.coroutines.delay(400L)
             try {
                 abandonable(
                     source.id,
@@ -7149,7 +7178,7 @@ object ExtensionBridge {
                             (expandAuto ||
                                 resolveAllVariants),
                         manual = manual,
-                        resolveWillRun =
+                        resolveWillRun = !detailsOnly &&
                             source is AnimeHttpSource
                     ),
                     "server ${hoster.hosterName} repaired-link",
@@ -7157,7 +7186,13 @@ object ExtensionBridge {
                 ) {
                     withSourceBase(source) {
                         source.getVideoList(
-                            hoster.copy(hosterUrl = repaired)
+                            if (repaired != null) {
+                                hoster.copy(
+                                    hosterUrl = repaired
+                                )
+                            } else {
+                                hoster
+                            }
                         )
                     }
                 }
@@ -7312,10 +7347,17 @@ object ExtensionBridge {
         // inside a master shows; placeholder links
         // stay pending variants for their tap.
         if (detailsOnly) {
+            // 1.23.32: initialized filter removed —
+            // AnimeX stated variants are uninitialized
+            // placeholders-or-links; filtering them
+            // left usable empty, expansion ran on
+            // nothing, and 720 never showed. A usable
+            // stated address is a details row; a
+            // placeholder normalizes to null and
+            // stays a pending variant for its tap.
             val usable = orderedVids
                 .filter {
-                    it.status != Video.State.ERROR &&
-                        it.initialized
+                    it.status != Video.State.ERROR
                 }
                 .mapNotNull { normalizedVideo(it) }
                 .distinctBy { videoDedupeKey(it) }
@@ -7323,27 +7365,19 @@ object ExtensionBridge {
             // separate stated qualities already are
             // rows, fetching each variant playlist
             // is fan-out for no new height.
-            val statedHeights = usable.mapNotNull {
-                it.resolution?.takeIf { h -> h > 0 }
-                    ?: statedHeightFromTitle(it.videoTitle)
-            }.distinct()
-            val expansion = if (usable.size <= 1 ||
-                statedHeights.size <= 1
-            ) {
-                expandAutoRenditions(
-                    hoster.hosterName, usable.take(1),
-                    System.currentTimeMillis() +
-                        minOf(6_000L, remainingMs()
-                            .coerceAtLeast(0L))
-                ).let { exp ->
-                    ExpansionOutcome(
-                        exp.videos + usable.drop(1),
-                        exp.rateLimited
-                    )
-                }
-            } else {
-                ExpansionOutcome(usable)
-            }
+            // 1.23.32: NO stated-count gate. Zoro
+            // states 1080+480, so the old <=1 gate
+            // returned it untouched and never
+            // checked whether the 1080 link is a
+            // master containing 720. Expand the
+            // highest stated playlist regardless of
+            // count, merge the rest back.
+            val expansion = expandHighestPlaylist(
+                hoster.hosterName, usable,
+                System.currentTimeMillis() +
+                    minOf(6_000L, remainingMs()
+                        .coerceAtLeast(0L))
+            )
             return HosterOutcome(
                 hoster.hosterName,
                 expansion.videos,
@@ -7356,10 +7390,12 @@ object ExtensionBridge {
                 displayName = hosterDisplayName(hoster),
                 deferredVariants = true,
                 identity = hosterIdentityOf(hoster),
+                // Every stated variant rides pending
+                // too (1.23.32): Quality shows its
+                // height and its tap resolves exactly
+                // it, even beside a usable stated link.
                 pendingVariants = orderedVids.filter {
-                    it.status != Video.State.ERROR &&
-                        !(it.initialized &&
-                            normalizedVideo(it) != null)
+                    it.status != Video.State.ERROR
                 }
             )
         }
@@ -7875,6 +7911,14 @@ object ExtensionBridge {
                 }
             }
         }
+        // Every stated variant is listed (1.23.32):
+        // a variant the resolve loop never reached
+        // (sweep/deadline/representative-only) must
+        // still show its height in Quality and
+        // resolve on its tap — never vanish.
+        pendingVariants += orderedVids.filter {
+            it.status != Video.State.ERROR
+        }
         // Deadline-deferred suppresses the dropped
         // row (1.23.25): not tried in time is not a
         // dead server. Errors stay for Diagnostics.
@@ -7932,9 +7976,30 @@ object ExtensionBridge {
         // background drain.
         val deferPostProcess = detailsOnly ||
             (!expandAuto && !resolveAllVariants)
-        val expansion = if (expandAuto) {
-            expandAutoRenditions(
-                hoster.hosterName, out, postDeadline
+        // 1.23.32 ROOT FIX: expandAuto was never
+        // true at any caller, so master expansion
+        // was dead code and Zoro showed only the
+        // stated 1080/480, never the master's 720.
+        // Expansion now EXECUTES on every road
+        // with a playable link: first playlist-like
+        // video only, bounded 1.5s on the play road
+        // (full post deadline on explicit roads),
+        // playlist fetch only, no segments. A
+        // variant playlist parses to no renditions
+        // and rides unchanged.
+        val expansion = if (out.isNotEmpty()) {
+            val expandDeadline = if (expandAuto ||
+                resolveAllVariants
+            ) {
+                postDeadline
+            } else {
+                minOf(
+                    postDeadline,
+                    System.currentTimeMillis() + 1_500L
+                )
+            }
+            expandHighestPlaylist(
+                hoster.hosterName, out, expandDeadline
             )
         } else {
             ExpansionOutcome(out, rateLimited = false)
@@ -8672,6 +8737,50 @@ object ExtensionBridge {
      * that are variant playlists parse to no heights
      * and pass through exactly as stated.
      */
+    /** Expand highest playlist-like link, falling
+     *  back through stated qualities (gate: highest
+     *  stated may be a plain file while a lower
+     *  stated link is the master). Serial, bounded
+     *  by deadline, 429 stops. Merge rest back. */
+    private fun expandHighestPlaylist(
+        hosterName: String,
+        videos: List<Video>,
+        deadlineMs: Long
+    ): ExpansionOutcome {
+        if (videos.isEmpty()) return ExpansionOutcome(videos)
+        val sorted = videos.sortedByDescending {
+            it.resolution?.takeIf { h -> h > 0 }
+                ?: statedHeightFromTitle(it.videoTitle)
+                ?: 0
+        }
+        for (candidate in sorted) {
+            if (!StreamWalkPolicy.isPlaylistLike(
+                    candidate.videoUrl
+                )
+            ) continue
+            if (System.currentTimeMillis() >
+                deadlineMs - 400L
+            ) break
+            val exp = expandAutoRenditions(
+                hosterName, listOf(candidate), deadlineMs
+            )
+            if (exp.rateLimited) {
+                return ExpansionOutcome(
+                    exp.videos +
+                        videos.filter { it !== candidate },
+                    true
+                )
+            }
+            if (exp.videos.size > 1) {
+                return ExpansionOutcome(
+                    exp.videos +
+                        videos.filter { it !== candidate }
+                )
+            }
+        }
+        return ExpansionOutcome(videos)
+    }
+
     private fun expandAutoRenditions(
         hosterName: String,
         videos: List<Video>,
