@@ -96,7 +96,7 @@ class Gemini12328Test {
         assertEquals(listOf(1080, 720, 360),
             planned.map { it.height })
         assertTrue(planned.none { it.label.contains("Auto") })
-        assertEquals(listOf("h:1080", "h:720", "h:360"),
+        assertEquals(listOf("link:0:1080:", "link:2:720:", "link:3:360:"),
             planned.map { it.key })
         val adaptive = planServerQualities(
             links = listOf(

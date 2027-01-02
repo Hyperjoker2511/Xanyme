@@ -291,7 +291,7 @@ class ResumeLastPlayedContractTest {
             "tryLastPlayedDirect(", resolveAt
         )
         val mediaAt = logic.indexOf(
-            "val media = AniListApi.mediaById(mediaId)"
+            "AniListApi.mediaById(mediaId)"
         )
         assertTrue(resolveAt >= 0)
         assertTrue(directAt in (resolveAt + 1) until mediaAt)

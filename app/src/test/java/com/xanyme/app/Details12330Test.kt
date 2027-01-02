@@ -537,11 +537,11 @@ class Details12330Test {
         )
         assertEquals(2_000_000, bw.bitrate)
         assertNull(bw.height)
-        assertEquals("bw:2000000", bw.key)
+        assertEquals("v:slot1:0:2000000::", bw.key)
         // TV qualities claimant is a real row even
         // with nothing selected/playing.
         assertEquals(
-            "srvq:block:h:1080",
+            "srvq:block:link:0:1080:",
             serverQualitiesClaimant("block", planned)
         )
         val selected = planServerQualities(
