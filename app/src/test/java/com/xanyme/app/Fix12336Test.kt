@@ -30,7 +30,8 @@ class Fix12336Test {
                 ServerVariantQuality(420, false, false)
             ))
         assertEquals(
-            listOf("1080p", "720p", "720p", "420p"),
+            listOf("Auto", "1080p", "1080p",
+                "720p", "720p", "420p"),
             rows.map { it.label })
         assertEquals(
             listOf(2_000_000, 800_000),

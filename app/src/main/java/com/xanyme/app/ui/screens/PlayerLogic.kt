@@ -7530,8 +7530,8 @@ internal data class PlaybackWatchdogState(
         // accumulate stall and never force-resume.
         // Prompts/doors/sheets while playWhenReady
         // stays true still do not freeze it.
-        if (explicitUserPaused || paused || defer ||
-            (!playing &&
+        if (explicitUserPaused ||
+            ((paused || !playing) &&
                 (phase == WatchdogPhase.PLAYING ||
                     phase == WatchdogPhase.REBUFFERING))) {
             val shift = if (lastEvaluateAtMs > 0L) nowMs - lastEvaluateAtMs else 0L
