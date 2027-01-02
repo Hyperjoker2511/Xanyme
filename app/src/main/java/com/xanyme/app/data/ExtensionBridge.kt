@@ -1084,7 +1084,10 @@ object ExtensionBridge {
         pin?.let {
             it.masterUrl + ":" +
                 (it.height?.toString() ?: "auto") +
-                ":" + it.bandwidth
+                ":" + it.bandwidth + ":" +
+                it.identity + ":" + it.codecs +
+                ":" + it.audioGroup + ":" +
+                it.subtitlesGroup
         }.orEmpty()
 
     /** Identity-aware key of one video (gate P1-3):
@@ -9527,7 +9530,11 @@ object ExtensionBridge {
     data class MasterPin(
         val masterUrl: String,
         val height: Int?,
-        val bandwidth: Long = 0L
+        val bandwidth: Long = 0L,
+        val identity: String = "",
+        val codecs: String = "",
+        val audioGroup: String = "",
+        val subtitlesGroup: String = ""
     ) {
         val isAuto: Boolean get() = height == null
     }
@@ -9930,7 +9937,10 @@ object ExtensionBridge {
                         .joinToString(" "),
                     resolution = row.height,
                     bitrate = row.bandwidth
-                        .takeIf { it > 0 }?.toInt()
+                        .takeIf { it > 0 }
+                        ?.coerceAtMost(
+                            Int.MAX_VALUE.toLong()
+                        )?.toInt()
                         ?: video.bitrate,
                     preferred = !row.isAuto &&
                         row.height == best &&
@@ -9942,7 +9952,12 @@ object ExtensionBridge {
                 MasterPin(
                     masterUrl = video.videoUrl,
                     height = row.height,
-                    bandwidth = row.bandwidth
+                    bandwidth = row.bandwidth,
+                    identity = row.identity,
+                    codecs = row.codecs,
+                    audioGroup = row.audioGroup,
+                    subtitlesGroup =
+                        row.subtitlesGroup
                 )
             )
             expanded

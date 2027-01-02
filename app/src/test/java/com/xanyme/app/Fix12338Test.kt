@@ -108,3 +108,91 @@ class Fix12338Test {
         )
     }
 }
+
+class Fix12338TracksTest {
+    @Test fun masterCodecAudioTwinsExact() {
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="aud-en",SUBTITLES="sub-en"
+            720-avc.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="hvc1.1.6,mp4a.40.2",AUDIO="aud-hi",SUBTITLES="sub-en"
+            720-hevc.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2",AUDIO="aud-en",SUBTITLES="sub-en"
+            720-avc.m3u8
+        """.trimIndent()
+        val rows = com.xanyme.app.data.StreamWalkPolicy
+            .parseMasterRenditions(master)
+        // Exact duplicate collapses; codec/audio
+        // twin stays. Exact set, not contains.
+        org.junit.Assert.assertEquals(
+            listOf("aud-en", "aud-hi"),
+            rows.map { it.audioGroup }.sorted()
+        )
+        org.junit.Assert.assertEquals(2, rows.size)
+        org.junit.Assert.assertEquals(
+            2, rows.map { it.identity }.distinct().size
+        )
+    }
+
+    @Test fun renditionCharacteristicsExact() {
+        val master = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English",LANGUAGE="en-US",URI="en.vtt"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English SDH",LANGUAGE="en-US",CHARACTERISTICS="public.accessibility.describes-music-and-sound",URI="en.vtt"
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="s",NAME="English Forced",LANGUAGE="en-GB",FORCED=YES,AUTOSELECT=YES,URI="en.vtt"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Hindi",LANGUAGE="hi",CHANNELS="2",URI="hi.m3u8"
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="Hindi 5.1",LANGUAGE="hi",CHANNELS="6",URI="hi.m3u8"
+        """.trimIndent()
+        val rows = com.xanyme.app.data
+            .parseHlsMediaRenditions(master)
+        org.junit.Assert.assertEquals(5, rows.size)
+        org.junit.Assert.assertEquals(
+            5, rows.map { it.identity }.distinct().size
+        )
+        org.junit.Assert.assertEquals(
+            listOf(false, false, true, false, false),
+            rows.map { it.forced }
+        )
+    }
+
+    @Test fun rangeIntegrityExact() {
+        val p = com.xanyme.app.data::parseContentRange
+        org.junit.Assert.assertEquals(
+            100L to 500L, p("bytes 100-499/500")
+        )
+        org.junit.Assert.assertEquals(
+            null to 500L, p("bytes */500")
+        )
+        org.junit.Assert.assertTrue(
+            com.xanyme.app.data.range416ProvesWhole(
+                500, "bytes */500"
+            )
+        )
+        org.junit.Assert.assertFalse(
+            com.xanyme.app.data.range416ProvesWhole(
+                499, "bytes */500"
+            )
+        )
+        org.junit.Assert.assertFalse(
+            com.xanyme.app.data.range416ProvesWhole(
+                500, null
+            )
+        )
+    }
+
+    @Test fun indianLanguagesExact() {
+        val c = com.xanyme.app.data.StreamEngine
+            ::canonicalLanguage
+        org.junit.Assert.assertEquals(
+            listOf(
+                "Marathi", "Marathi", "Punjabi",
+                "Punjabi", "Urdu", "Urdu", "Odia",
+                "Assamese"
+            ),
+            listOf(
+                c("mr"), c("mar"), c("pa"), c("pan"),
+                c("ur"), c("urd"), c("or"), c("as")
+            )
+        )
+    }
+}

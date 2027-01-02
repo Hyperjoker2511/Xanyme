@@ -385,7 +385,17 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_SUB_PREF, "auto") ?: "auto")
     }
     var subtitlesOn by remember { mutableStateOf(storedSubPref != "off") }
-    val languageOptions = listOf("", "English", "Hindi", "Telugu", "Tamil", "Japanese")
+    val languageOptions = listOf(
+        "", "English", "Hindi", "Telugu", "Tamil",
+        "Malayalam", "Kannada", "Bengali", "Marathi",
+        "Punjabi", "Urdu", "Gujarati", "Odia",
+        "Assamese", "Japanese", "Korean", "Chinese",
+        "Spanish", "Portuguese", "French", "German",
+        "Italian", "Russian", "Arabic", "Indonesian",
+        "Thai", "Vietnamese", "Filipino", "Turkish",
+        "Polish", "Dutch", "Persian", "Malay",
+        "Sinhala", "Nepali"
+    )
     var audioLang by remember {
         mutableStateOf(playerPrefs.getString(PlayerPrefs.KEY_AUDIO_LANG, "") ?: "")
     }

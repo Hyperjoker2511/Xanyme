@@ -41,8 +41,50 @@ internal data class HlsMediaRendition(
     val name: String,
     val language: String?,
     val uri: String?,
-    val isDefault: Boolean
-)
+    val isDefault: Boolean,
+    val forced: Boolean = false,
+    val autoSelect: Boolean = false,
+    val characteristics: String = "",
+    val channels: String = "",
+    val stableRenditionId: String = "",
+    val assocLanguage: String = ""
+) {
+    val identity: String
+        get() = listOf(
+            type, groupId, name, language.orEmpty(),
+            uri.orEmpty(), isDefault, forced,
+            autoSelect, characteristics, channels,
+            stableRenditionId, assocLanguage
+        ).joinToString("|")
+}
+
+/** Content-Range facts: (start,total) either may
+ *  be null when unstated/star. Pure. */
+internal fun parseContentRange(
+    header: String?
+): Pair<Long?, Long?> {
+    val m = Regex(
+        """bytes\s+(\d+)-(\d+)/(\d+|\*)"""
+    ).find(header.orEmpty())
+    if (m != null) {
+        return m.groupValues[1].toLongOrNull() to
+            m.groupValues[3].toLongOrNull()
+    }
+    val star = Regex("""bytes\s+\*/(\d+)""")
+        .find(header.orEmpty())
+    return null to star?.groupValues?.get(1)
+        ?.toLongOrNull()
+}
+
+/** A 416 proves whole only when stated total
+ *  equals bytes already on disk. Pure. */
+internal fun range416ProvesWhole(
+    existing: Long, header: String?
+): Boolean {
+    val total = parseContentRange(header).second
+    return existing > 0 && total != null &&
+        total == existing
+}
 
 /** The chosen EXT-X-STREAM-INF variant and the rendition
  *  groups it names (AUDIO= / SUBTITLES=), when it names any. */
@@ -82,7 +124,14 @@ internal fun parseHlsMediaRenditions(
             name = a["NAME"].orEmpty(),
             language = a["LANGUAGE"]?.ifBlank { null },
             uri = a["URI"]?.ifBlank { null },
-            isDefault = a["DEFAULT"].equals("YES", ignoreCase = true)
+            isDefault = a["DEFAULT"].equals("YES", ignoreCase = true),
+            forced = a["FORCED"].equals("YES", true),
+            autoSelect = a["AUTOSELECT"].equals("YES", true),
+            characteristics = a["CHARACTERISTICS"].orEmpty(),
+            channels = a["CHANNELS"].orEmpty(),
+            stableRenditionId =
+                a["STABLE-RENDITION-ID"].orEmpty(),
+            assocLanguage = a["ASSOC-LANGUAGE"].orEmpty()
         )
     }
 
@@ -960,6 +1009,17 @@ object DownloadEngine {
             .apply { if (existing > 0) header("Range", "bytes=$existing-") }
             .build()
         executeTracked(row.item.id, client, request) { res ->
+            if (res.code == 416 && existing > 0 &&
+                !range416ProvesWhole(
+                    existing,
+                    res.header("Content-Range")
+                )
+            ) {
+                part.delete()
+                throw java.io.IOException(
+                    "The saved partial did not match the server file — tap Retry"
+                )
+            }
             if (res.code == 416 && existing > 0) {
                 // Range beyond end: the partial is already
                 // whole — but whole WHAT? A manifest partial
@@ -987,6 +1047,18 @@ object DownloadEngine {
                 throw java.io.IOException("The server sent a web page instead of the video — tap Retry")
             }
             val body = res.body ?: throw java.io.IOException("Empty body for ${row.videoUrl}")
+            if (res.code == 206) {
+                val (rangeStart, _) = parseContentRange(
+                    res.header("Content-Range")
+                )
+                if (rangeStart == null ||
+                    rangeStart != existing
+                ) {
+                    throw java.io.IOException(
+                        "The server resumed from the wrong place — tap Retry"
+                    )
+                }
+            }
             val appending = existing > 0 && res.code == 206
             if (!appending) {
                 // Head check before a byte is saved (1.23.33):
@@ -1092,9 +1164,9 @@ object DownloadEngine {
                 (group == null || it.groupId == group)
         }
         val audioRenditions = inGroup("AUDIO", variant.audioGroup)
-            .distinctBy { it.uri }
+            .distinctBy { it.identity }
         val subtitleRenditions = inGroup("SUBTITLES", variant.subtitlesGroup)
-            .distinctBy { it.uri }
+            .distinctBy { it.identity }
 
         var totalBytes = 0L
         val variantUrl = resolveUrl(playlistUrl, variant.uri)
@@ -1281,6 +1353,11 @@ object DownloadEngine {
         reportPercent: Boolean = true
     ): Long {
         if (text.contains("#EXT-X-KEY")) throw ProtectedStream()
+        if (!text.contains("#EXT-X-ENDLIST")) {
+            throw java.io.IOException(
+                "This is a live playlist that has not finished — it can't be downloaded complete yet"
+            )
+        }
         dir.mkdirs()
 
         // The media playlist's entries, in order: segment lines,
@@ -1343,6 +1420,9 @@ object DownloadEngine {
                     }
                     val body = res.body
                         ?: throw java.io.IOException("Empty segment body")
+                    val expectedSeg =
+                        body.contentLength()
+                    var segWritten = 0L
                     body.byteStream().use { input ->
                         partFile.outputStream().use { out ->
                             val buffer = ByteArray(64 * 1024)
@@ -1353,9 +1433,17 @@ object DownloadEngine {
                                 val n = input.read(buffer)
                                 if (n < 0) break
                                 out.write(buffer, 0, n)
+                                segWritten += n
                                 touchProgress(row.item.id)
                             }
                         }
+                    }
+                    if (expectedSeg > 0 &&
+                        segWritten < expectedSeg
+                    ) {
+                        throw java.io.IOException(
+                            "A segment stopped early — tap Retry"
+                        )
                     }
                 }
                 try {

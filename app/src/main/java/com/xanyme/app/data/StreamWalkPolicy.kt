@@ -2428,8 +2428,24 @@ object StreamWalkPolicy {
     data class MasterRendition(
         val height: Int,
         val bandwidth: Long,
-        val uri: String
+        val uri: String,
+        val codecs: String = "",
+        val audioGroup: String = "",
+        val subtitlesGroup: String = "",
+        val closedCaptionsGroup: String = "",
+        val frameRate: String = "",
+        val videoRange: String = "",
+        val stableVariantId: String = ""
     ) {
+        /** Full stated identity: codec/audio-group
+         *  twins at one height are distinct. */
+        val identity: String
+            get() = listOf(
+                height, bandwidth, uri, codecs,
+                audioGroup, subtitlesGroup,
+                closedCaptionsGroup, frameRate,
+                videoRange, stableVariantId
+            ).joinToString("|")
         val label: String
             get() = when {
                 height > 0 -> "${height}p"
@@ -2448,7 +2464,11 @@ object StreamWalkPolicy {
     data class MasterQualityRow(
         val height: Int?,
         val bandwidth: Long,
-        val isAuto: Boolean
+        val isAuto: Boolean,
+        val identity: String = "",
+        val codecs: String = "",
+        val audioGroup: String = "",
+        val subtitlesGroup: String = ""
     ) {
         val label: String
             get() = when {
@@ -2559,14 +2579,26 @@ object StreamWalkPolicy {
                     .coerceAtLeast(1L)
                     .coerceAtMost(Int.MAX_VALUE.toLong())
                     .toInt())
-            found += MasterRendition(height, bandwidth, uri)
+            found += MasterRendition(
+                height, bandwidth, uri,
+                codecs = attrs["CODECS"].orEmpty(),
+                audioGroup = attrs["AUDIO"].orEmpty(),
+                subtitlesGroup =
+                    attrs["SUBTITLES"].orEmpty(),
+                closedCaptionsGroup =
+                    attrs["CLOSED-CAPTIONS"].orEmpty(),
+                frameRate =
+                    attrs["FRAME-RATE"].orEmpty(),
+                videoRange =
+                    attrs["VIDEO-RANGE"].orEmpty(),
+                stableVariantId =
+                    attrs["STABLE-VARIANT-ID"].orEmpty()
+            )
         }
         // 1.23.33: exact-duplicate collapse only.
         // Same-height codec/bitrate/audio-group
         // variants are distinct choices, kept.
-        val deduped = found.distinctBy {
-            Triple(it.height, it.bandwidth, it.uri)
-        }
+        val deduped = found.distinctBy { it.identity }
         val byHeight = deduped.filter { it.height > 0 }
             .sortedWith(compareByDescending<MasterRendition> { it.height }
                 .thenByDescending { it.bandwidth })
@@ -2616,7 +2648,13 @@ object StreamWalkPolicy {
             return emptyList()
         }
         return pinned.map {
-            MasterQualityRow(it.height, it.bandwidth, false)
+            MasterQualityRow(
+                it.height, it.bandwidth, false,
+                identity = it.identity,
+                codecs = it.codecs,
+                audioGroup = it.audioGroup,
+                subtitlesGroup = it.subtitlesGroup
+            )
         } + MasterQualityRow(null, 0L, true)
     }
 

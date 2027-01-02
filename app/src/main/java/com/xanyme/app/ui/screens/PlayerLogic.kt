@@ -7138,9 +7138,16 @@ internal fun trackKey(format: Format): String {
     val region = format.language?.substringAfter('-', "")
         ?.takeIf { it.isNotBlank() }?.uppercase()
     val roles = mutableListOf<String>()
-    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) roles += "forced"
-    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) roles += "sdh"
-    if (format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0) roles += "commentary"
+    val labelText = format.label.orEmpty().lowercase()
+    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0 ||
+        "forced" in labelText) roles += "forced"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 ||
+        "sdh" in labelText ||
+        "hearing" in labelText) roles += "sdh"
+    if (format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0 ||
+        "commentary" in labelText) roles += "commentary"
+    if (format.selectionFlags and
+        C.SELECTION_FLAG_DEFAULT != 0) roles += "default"
     val suffix = listOfNotNull(region, roles.joinToString("+").takeIf { it.isNotBlank() }).joinToString("|")
     return if (suffix.isBlank()) lang else "$lang|$suffix"
 }
@@ -7215,8 +7222,18 @@ internal fun subtitleTrackLabel(format: Format): String {
         ?: format.language?.let { displayLanguageName(it) }
         ?: "Subtitles"
     val details = mutableListOf<String>()
-    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0) details += "Forced"
-    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) details += "SDH"
+    format.language?.substringAfter('-', "")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { details += it.uppercase() }
+    val labelText = format.label.orEmpty().lowercase()
+    if (format.selectionFlags and C.SELECTION_FLAG_FORCED != 0 ||
+        "forced" in labelText) details += "Forced"
+    if (format.roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0 ||
+        "sdh" in labelText) details += "SDH"
+    if (format.roleFlags and C.ROLE_FLAG_COMMENTARY != 0 ||
+        "commentary" in labelText) details += "Commentary"
+    if (format.selectionFlags and
+        C.SELECTION_FLAG_DEFAULT != 0) details += "Default"
     return if (details.isEmpty()) base else "$base • ${details.joinToString(" • ")}"
 }
 

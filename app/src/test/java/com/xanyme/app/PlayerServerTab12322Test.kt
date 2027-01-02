@@ -420,7 +420,7 @@ class PlayerServerTab12322Test {
         )
         assertEquals(
             ServerQualityAction.LINK,
-            master[3].action
+            master[4].action
         )
     }
 
