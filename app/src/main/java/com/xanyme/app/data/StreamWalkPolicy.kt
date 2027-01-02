@@ -100,7 +100,7 @@ object StreamWalkPolicy {
     /** Typed road origin: only Play/Tap strikes
      *  health; details/load-all/self-test never do,
      *  timeout never does. Pure. */
-    enum class RoadOrigin { PLAY, TAP, DETAILS, LOAD_ALL, SELF_TEST }
+    enum class RoadOrigin { PLAY, TAP, DETAILS, LOAD_ALL, SELF_TEST, DOWNLOAD }
     /** The viewer's own road (play walk / explicit
      *  tap): only this origin may strike health or
      *  the source breaker as a manual origin. A
@@ -123,8 +123,12 @@ object StreamWalkPolicy {
      *  when a tap joins that raced outcome and
      *  reads the failure itself. Pure. */
     fun parkDroppedAllowed(origin: RoadOrigin): Boolean =
-        origin != RoadOrigin.DETAILS &&
-            origin != RoadOrigin.LOAD_ALL
+        // Actual origin only (1.23.38): a dropped
+        // row is a failed mark; only the viewer's
+        // Play/Tap may park it. Details, load-all,
+        // self-test and download failures leave the
+        // server tappable pending, never failed.
+        originManual(origin)
     /** Remaining on the one attempt clock; a leg gets
      *  min(cap, remaining), never a floor past it. */
     fun attemptRemainingMs(startedAtMs: Long, nowMs: Long): Long =

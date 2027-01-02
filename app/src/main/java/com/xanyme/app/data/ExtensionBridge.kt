@@ -1453,7 +1453,16 @@ object ExtensionBridge {
             "|type:" + video.type.name +
             "/" + video.mimeType.orEmpty()
                 .trim().lowercase() +
-            "|init:" + video.initialized
+            "|init:" + video.initialized +
+            // Full identity (1.23.38): codec/action
+            // facts often ride only in internalData
+            // or memo; status/preferred/page differ
+            // = different choice, never collapsed.
+            "|data:" + video.internalData +
+            "|memo:" + video.memo.toString() +
+            "|status:" + video.status.name +
+            "|pref:" + video.preferred +
+            "|page:" + video.videoPageUrl
     }
 
     private fun pruneLate(now: Long = System.currentTimeMillis()) {
@@ -4496,19 +4505,28 @@ object ExtensionBridge {
                 ) { live() }
             }
             ManualPickState.FAILED -> {
-                // Failed beside the object, never
-                // written onto it.
-                pending.markFailed(
-                    hoster,
-                    outcome.dropped.firstOrNull()?.verdict
-                        ?: StreamWalkPolicy
-                            .classifyFailedServer(
-                                outcome.errors
-                                    .firstOrNull()
-                                    ?.stackTraceToString()
-                                    .orEmpty()
-                            )
-                )
+                // Creator origin gates the FAILED
+                // mark (1.23.38): a joined details/
+                // load-all outcome restores pending.
+                if (StreamWalkPolicy.originManual(
+                        outcome.origin
+                    )
+                ) {
+                    pending.markFailed(
+                        hoster,
+                        outcome.dropped.firstOrNull()
+                            ?.verdict
+                            ?: StreamWalkPolicy
+                                .classifyFailedServer(
+                                    outcome.errors
+                                        .firstOrNull()
+                                        ?.stackTraceToString()
+                                        .orEmpty()
+                                )
+                    )
+                } else {
+                    pending.restoreFront(hoster)
+                }
                 noteRateLimitScoped(
                     pending.source, hoster,
                     outcome.errors,
@@ -5222,10 +5240,18 @@ object ExtensionBridge {
                 )
             }
             ManualPickState.FAILED -> {
-                pending.markFailed(
-                    hoster,
-                    outcome.dropped.firstOrNull()?.verdict
-                )
+                if (StreamWalkPolicy.originManual(
+                        outcome.origin
+                    )
+                ) {
+                    pending.markFailed(
+                        hoster,
+                        outcome.dropped.firstOrNull()
+                            ?.verdict
+                    )
+                } else {
+                    pending.restoreFront(hoster)
+                }
                 noteRateLimitScoped(
                     pending.source, hoster,
                     outcome.errors,
@@ -5456,11 +5482,9 @@ object ExtensionBridge {
         // the full cooldown binds, the manual first
         // try is never consumed here, and a real 429
         // notes as a background-origin strike.
-        val origin = if (manual) {
-            StreamWalkPolicy.RoadOrigin.TAP
-        } else {
-            StreamWalkPolicy.RoadOrigin.SELF_TEST
-        }
+        // Self-test continuation is never a Play/
+        // Tap strike (1.23.38), manual lane or not.
+        val origin = StreamWalkPolicy.RoadOrigin.SELF_TEST
         (if (manual) {
             SourceRateGate
                 .manualBreakerRemainingSeconds(source)
@@ -5484,14 +5508,10 @@ object ExtensionBridge {
             ?.takeIf { it.status == Hoster.State.ERROR }
             ?.let { errorHoster ->
                 pending.pop()
-                pending.markFailed(
-                    errorHoster,
-                    StreamWalkPolicy.FailedServerVerdict(
-                        StreamWalkPolicy.ServerFault.SERVER,
-                        "Server reported an error",
-                        retryable = true
-                    )
-                )
+                // Stated error on self-test road:
+                // rotate pending, never FAILED mark
+                // (1.23.38); hand tap may retry.
+                pending.addPending(listOf(errorHoster))
                 publishPendingServers(key)
                 return emptyList()
             }
@@ -5602,16 +5622,12 @@ object ExtensionBridge {
             ) {
                 taken?.let { pending.restoreFront(it) }
             } else {
-                // Self-test road keeps markFailed even
-                // for a deadline-deferred outcome: it
-                // asked for exactly this server and
-                // moves on to the next.
+                // Self-test failure rotates pending
+                // (1.23.38): untapped server never
+                // marked FAILED by a probe.
                 taken?.let {
-                    pending.markFailed(
-                        it,
-                        outcome.dropped
-                            .firstOrNull()?.verdict
-                    )
+                    pending.remove(it)
+                    pending.addPending(listOf(it))
                 }
             }
             // Strike reads the CREATOR stamp: a
@@ -5764,7 +5780,11 @@ object ExtensionBridge {
         recordDoor: Boolean = false,
         // Show identity carried into the door so the
         // player adopts only its own show's door.
-        doorMediaId: Int? = null
+        doorMediaId: Int? = null,
+        // Actual creator origin (1.23.38): download
+        // resolves ride manual=true for the rate
+        // gate but must never strike/park as Play.
+        origin: StreamWalkPolicy.RoadOrigin? = null
     ): List<Video> {
         // Play-attempt record: a manual resolve is the
         // tap leg when the player did not begin one;
@@ -5840,7 +5860,7 @@ object ExtensionBridge {
                     source, episode, manual, extendedBudget,
                     preferredType, preferredLanguage,
                     probeBudgetMs, epochKey, epoch,
-                    autoTypeGate, preferredServer
+                    autoTypeGate, preferredServer, origin
                 )
             }
             val key = epochKey
@@ -6066,9 +6086,12 @@ object ExtensionBridge {
             // Epoch-guarded (1.22.46): a superseded
             // child's dropped/returned/health writes
             // never overwrite the newer resolve's.
-            if (!live()) {
-                // fall through to throw/return below
-                // with no side-effects applied
+            val actualPlayRoad = origin?.let {
+                StreamWalkPolicy.originManual(it)
+            } ?: (manual && probeBudgetMs == null)
+            if (!live() || !actualPlayRoad) {
+                // Background/download/self-test roads
+                // park no dropped rows (1.23.38).
             } else if (allDropped.isNotEmpty()) {
                 // Cap: callers that never consume (downloads,
                 // self-test) must not grow this without bound.
@@ -6084,7 +6107,9 @@ object ExtensionBridge {
                 // A type-gate skip is not a stream
                 // failure, and a superseded epoch marks
                 // nothing (1.22.46).
-                if (live() && !result.typeSkip) {
+                if (live() && !result.typeSkip &&
+                    actualPlayRoad
+                ) {
                     SourceHealth.markStreamFailing(
                         source.id,
                         result.failure?.let { plainReason(it) }
@@ -6668,7 +6693,8 @@ object ExtensionBridge {
         epochKey: String = "",
         epoch: Long = 0L,
         autoTypeGate: Boolean = false,
-        preferredServer: String? = null
+        preferredServer: String? = null,
+        origin: StreamWalkPolicy.RoadOrigin? = null
     ): VideosResult {
         fun live(): Boolean =
             epoch == 0L || epochLive(epochKey, epoch)
@@ -7446,7 +7472,33 @@ object ExtensionBridge {
                                             manual = manual &&
                                                 probeBudgetMs ==
                                                 null,
-                                            origin = if (
+                                            origin = origin
+                                                ?: if (
+                                                    manual &&
+                                                    probeBudgetMs ==
+                                                    null
+                                                ) {
+                                                    StreamWalkPolicy
+                                                        .RoadOrigin
+                                                        .PLAY
+                                                } else {
+                                                    StreamWalkPolicy
+                                                        .RoadOrigin
+                                                        .SELF_TEST
+                                                }
+                                        )
+                                    }
+                                    registerExtraction(
+                                        source.id,
+                                        episode.url, hoster,
+                                        created,
+                                        System
+                                            .currentTimeMillis() +
+                                            budgetFor(
+                                                index, hoster
+                                            ),
+                                        origin = origin
+                                            ?: if (
                                                 manual &&
                                                 probeBudgetMs ==
                                                 null
@@ -7459,30 +7511,6 @@ object ExtensionBridge {
                                                     .RoadOrigin
                                                     .SELF_TEST
                                             }
-                                        )
-                                    }
-                                    registerExtraction(
-                                        source.id,
-                                        episode.url, hoster,
-                                        created,
-                                        System
-                                            .currentTimeMillis() +
-                                            budgetFor(
-                                                index, hoster
-                                            ),
-                                        origin = if (
-                                            manual &&
-                                            probeBudgetMs ==
-                                            null
-                                        ) {
-                                            StreamWalkPolicy
-                                                .RoadOrigin
-                                                .PLAY
-                                        } else {
-                                            StreamWalkPolicy
-                                                .RoadOrigin
-                                                .SELF_TEST
-                                        }
                                     )
                                     created to true
                                 }
@@ -7659,6 +7687,11 @@ object ExtensionBridge {
                 .map { it.first }
             val failedTried = triedHosters.zip(outcomes)
                 .filter { (hoster, outcome) ->
+                    // Only actual Play/Tap creator
+                    // origin parks FAILED (1.23.38).
+                    StreamWalkPolicy.originManual(
+                        outcome.origin
+                    ) &&
                     listingParksFailed(
                         videosEmpty =
                             outcome.videos.isEmpty(),
@@ -8918,9 +8951,14 @@ object ExtensionBridge {
                 deadlineDeferred) && out.isNotEmpty(),
             identity = hosterIdentityOf(hoster),
             deadlineDeferred = deadlineDeferred,
+            // Full identity dedupe (1.23.38): URL+
+            // title collapsed header/codec/audio
+            // twins before addPendingVariants.
             pendingVariants = pendingVariants
                 .distinctBy {
-                    it.videoUrl + "|" + it.videoTitle
+                    videoIdentityKey(
+                        it, hosterIdentityOf(hoster)
+                    )
                 }
         )
     }
@@ -9931,15 +9969,18 @@ object ExtensionBridge {
         val statedHeight = video.resolution
             ?.takeIf { it > 0 }
             ?: statedHeightFromTitle(video.videoTitle)
-        val keepOriginal = statedHeight != null &&
-            rows.none { it.resolution == statedHeight }
-        return ExpansionOutcome(
-            if (keepOriginal) {
-                listOf(video) + rows
-            } else {
-                rows
-            }
-        )
+        // Represented means height AND stated
+        // bitrate (1.23.38): a stated 720 at its
+        // own bitrate beside a pinned 720 at
+        // another is a different choice — keep
+        // both, never replace the stated row.
+        // Always keep the stated original beside
+        // expanded rows (1.23.38): represented
+        // height/bitrate is not identity — codec,
+        // audio group and stated facts may differ.
+        // Exact-identity dedupe downstream is the
+        // only collapse allowed.
+        return ExpansionOutcome(listOf(video) + rows)
     }
 
 }

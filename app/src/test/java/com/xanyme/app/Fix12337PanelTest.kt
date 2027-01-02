@@ -372,10 +372,9 @@ class Fix12337PanelTest {
     }
 
     @Test fun manifestVariantSlotIdentityMergesLink() {
-        // Manifest variant carrying the playing slot
-        // as identity is still a VARIANT tap, and
-        // merges with its same-identity link into
-        // one height; the stated twin stays apart.
+        // 1.23.38: stated link, manifest variant
+        // and stated variant at one height are
+        // distinct choices — all show.
         val rows = planServerQualities(
             links = listOf(
                 ServerLinkQuality(
@@ -408,10 +407,13 @@ class Fix12337PanelTest {
                     "AUTO_VARIANT", "", "", "",
                     "Auto", "-1", "", "", ""
                 ),
-                // Merged winner: the selected link.
                 listOf(
                     "LINK", "s1", "", "",
                     "1080p", "0", "dub", "Hindi", ""
+                ),
+                listOf(
+                    "VARIANT", "s1", "", "",
+                    "1080p", "-1", "dub", "Hindi", ""
                 ),
                 listOf(
                     "STATED_VARIANT", "s1", "1080p",

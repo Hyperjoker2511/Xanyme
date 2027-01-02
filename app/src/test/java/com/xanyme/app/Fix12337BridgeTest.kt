@@ -658,7 +658,7 @@ class Fix12337BridgeTest {
         // PLAY/TAP strike; DETAILS/LOAD_ALL/
         // SELF_TEST never, even manual=true.
         assertEquals(
-            listOf(true, true, false, false, false),
+            listOf(true, true, false, false, false, false),
             o.map { recordable(it) }
         )
         // Playable records from every origin;

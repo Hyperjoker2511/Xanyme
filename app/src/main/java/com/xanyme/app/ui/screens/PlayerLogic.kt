@@ -2101,7 +2101,8 @@ internal fun subtitleSummaryLabel(
     manualThisSession: Boolean,
     tracksReady: Boolean,
     selectedLabel: String?,
-    hasOptions: Boolean
+    hasOptions: Boolean,
+    hasStatedFiles: Boolean = false
 ): String = when {
     subPref.startsWith("track:") ->
         selectedLabel ?: if (tracksReady) {
@@ -2112,6 +2113,8 @@ internal fun subtitleSummaryLabel(
     subPref == "off" ||
         (intentOff && !manualThisSession) -> "Off"
     hardSubbed -> "Hard subs (in video)"
+    tracksReady && !hasOptions && hasStatedFiles ->
+        "Subtitle files given — none loaded"
     tracksReady && !hasOptions -> "None in this stream"
     subPref == "auto" -> selectedLabel
         ?.let { "Auto \u00b7 $it" }
@@ -2592,12 +2595,28 @@ internal fun qualityRowStableKey(
     val host = runCatching {
         java.net.URI(link.url).host ?: ""
     }.getOrDefault("")
+    // Full identity (1.23.38): exact URL, headers
+    // and track files — same-host twins differing
+    // in any of them are different qualities.
+    val headers = link.headers.entries
+        .map { it.key.trim().lowercase() + "=" + it.value.trim() }
+        .sorted().joinToString(",")
+    val subs = link.subtitleUrls
+        .map { it.first.lowercase() + "=" + it.second }
+        .sorted().joinToString(",")
+    val audios = link.audioUrls
+        .map { it.first.lowercase() + "=" + it.second }
+        .sorted().joinToString(",")
     return effectiveType + "|" + link.hoster.key +
         "|" + (videoLinkResolution(link) ?: 0) + "|" +
         qualityRowLanguage(link, effectiveType)
             .lowercase() + "|" + host.lowercase() +
         "|bw:" + (link.bitrate ?: 0) +
-        "|pin:" + (link.masterPinHeight ?: 0)
+        "|pin:" + (link.masterPinHeight ?: 0) +
+        "|url:" + link.url +
+        "|title:" + link.quality +
+        "|hdr:" + headers +
+        "|sub:" + subs + "|aud:" + audios
 }
 
 internal fun qualityGroupLabel(
@@ -4779,7 +4798,12 @@ object VideoResolver {
         // lane — and matching every source is only the
         // fallback. Separate from the manual intent above:
         // the intent's server still leads on its source.
-        lastPlayed: com.xanyme.app.data.LastPlayedIdentity? = null
+        lastPlayed: com.xanyme.app.data.LastPlayedIdentity? = null,
+        // Actual creator origin (1.23.38): download
+        // resolves name DOWNLOAD so a download
+        // failure never strikes/parks as Play.
+        origin: com.xanyme.app.data.StreamWalkPolicy
+            .RoadOrigin? = null
     ): ResolveOutcome = withContext(Dispatchers.IO) {
         if (manual) {
             com.xanyme.app.data.ExtensionBridge
@@ -5128,6 +5152,7 @@ object VideoResolver {
                             }?.serverName,
                         recordDoor = recordDoor,
                         doorMediaId = mediaId,
+                        origin = origin,
                         // Pre-extraction type gate on
                         // the auto-failover road (hoster
                         // names); manual exclusive pick

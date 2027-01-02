@@ -1476,6 +1476,8 @@ internal fun PlayerSettingsPanel(
                         detail = row.detail.ifBlank { null },
                         isMasterAuto = row.isMasterAuto,
                         slotId = row.slotId,
+                        title = row.label,
+                        identity = row.stableKey,
                         type = rowType,
                         audioLanguage =
                             if (rowType == "dub") {
@@ -1565,15 +1567,17 @@ internal fun PlayerSettingsPanel(
         val variant = variantOptions
             .firstOrNull { it.playingNow }
         val identity = playingIdentityLine(
-            type = nowPlayingType.ifBlank { null },
+            type = qualityTypeSectionLabel(nowPlayingType),
             // Actual selected track wins over stated
             // row language (1.23.36 stated-vs-actual).
+            // Actual only (1.23.38): stated row
+            // language is never dressed as playing.
             audioLanguage = audioOptions
                 .firstOrNull { it.selected }?.label
                 ?.substringBefore(" \u00b7")?.trim()
+                ?.substringBefore(" \u2022")?.trim()
                 ?.takeIf { it.isNotBlank() &&
-                    !it.startsWith("Auto", true) }
-                ?: row.language.ifBlank { null },
+                    !it.startsWith("Auto", true) },
             subtitleLanguage = subtitleOptions
                 .firstOrNull { it.selected }?.label
                 ?.substringBefore(" \u00b7")?.trim()
@@ -4095,7 +4099,7 @@ internal fun PlayerSettingsPanel(
                                 tracksReady &&
                                     shownSubtitleOptions
                                         .isEmpty() ->
-                                    "None in this stream"
+                                    "None loaded in this stream"
                                 else -> autoSubLabel.takeIf {
                                     it.isNotBlank() &&
                                         it != "Source default"

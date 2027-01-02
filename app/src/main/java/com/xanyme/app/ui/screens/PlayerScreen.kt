@@ -493,8 +493,8 @@ fun PlayerScreen(
                     }
                 }
             }
-        ))
-    )
+        }
+    ))
 }
 
 /** Session road (plan Step 1): play straight from the source the
@@ -1280,8 +1280,8 @@ fun SessionPlayerScreen(
         // adopted only for THIS episode of THIS show.
         identityEpisodeUrl = ep.url,
         episodeDurationMins = sessionEpisodeDurationMins,
-        lastPlayedIdentity = sessionLa))tPlayed
-    )
+        lastPlayedIdentity = sessionLastPlayed
+    ))
 }
 
 /**
@@ -1406,8 +1406,8 @@ fun LocalPlayerScreen(
                 val idx = req.episodes.indexOfFirst { it.number == n }
                 if (idx >= 0) currentIdx = idx
             },
-            localMode =))true
-        )
+            localMode = true
+        ))
     }
 }
 
@@ -5949,13 +5949,13 @@ internal class PlayerController(
     // re-arms the auto fill it cancelled (P1-4);
     // a 429 holds it instead.
     fun pickStatedVariant(
-        slotId: String, height: Int, args.title: String,
+        slotId: String, height: Int, title: String,
         bitrate: Int = 0
     ) {
         val label = height.takeIf { it > 0 }
             ?.let { "${it}p" }
             ?: plainBitrateLabel(bitrate)
-            ?: args.title.ifBlank { "That quality" }
+            ?: title.ifBlank { "That quality" }
         if (args.localMode || servingSourceId == 0L ||
             servingEpisodeUrl.isBlank() ||
             slotId.isBlank()
@@ -5967,7 +5967,7 @@ internal class PlayerController(
             return
         }
         val busyIdentity =
-            "$slotId|$height|${args.title}|$bitrate"
+            "$slotId|$height|$title|$bitrate"
         if (statedVariantBusy == busyIdentity) {
             pickOutcome = "Loading $label\u2026"
             return
@@ -6652,13 +6652,27 @@ internal class PlayerController(
             val key = canonicalLanguageName(
                 rawKey.substringBefore("|")
             ) ?: rawKey.substringBefore("|")
-            override = representatives
+            // Exact tapped track first (1.23.38):
+            // full key incl. region/roles against
+            // EVERY text track, never only the
+            // language representative. Language
+            // fallback only when exact is absent.
+            override = textTracks
                 .firstOrNull {
-                    trackKey(it.third).equals(key, ignoreCase = true)
+                    trackKey(it.third).equals(
+                        rawKey, ignoreCase = true
+                    )
                 }
                 ?.let {
                     TrackSelectionOverride(it.first.mediaTrackGroup, listOf(it.second))
                 }
+                ?: representatives
+                    .firstOrNull {
+                        trackKey(it.third).equals(key, ignoreCase = true)
+                    }
+                    ?.let {
+                        TrackSelectionOverride(it.first.mediaTrackGroup, listOf(it.second))
+                    }
         }
         if (override == null) {
             // Auto, an unknown stored value, or a pinned track
@@ -7985,12 +7999,12 @@ internal class PlayerController(
                 playerOrientation(isTv, fullScreen)?.let {
                     activity.requestedOrientation = it
                 }
-                applyPlayerSystemBars(
-                    activity, view,
+                view?.let { applyPlayerSystemBars(
+                    activity, it,
                     hideBars = shouldHidePlayerSystemBars(
                         isTv, fullScreen, inPip
                     )
-                )
+                ) }
             }
         }
         val elapsedMs = android.os.SystemClock.elapsedRealtime() -
@@ -9147,8 +9161,8 @@ internal class PlayerController(
     // the controls. Focus guarantee is the separate
     // effect below; window end hands focus back to the
     // anchor so it never dies with the pill.
-    val isPlayingNow by rememberUpdatedState(isPlaying)
-    val controlsVisibleNow by rememberUpdatedState(controlsVisible)
+    val isPlayingNow get() = isPlaying
+    val controlsVisibleNow get() = controlsVisible
     // Auto-skip (Round 1): with the Settings switch on, entering
     // a matched opening/ending segment seeks straight to its end
     // — once per segment per episode open, only while actually
@@ -9179,14 +9193,14 @@ internal class PlayerController(
     // the viewer lands somewhere deliberate (pill rows /
     // Skip) — and must NOT stand down for a key that was
     // lost inside the exiting panel.
-    val chromeWantedNow by rememberUpdatedState(chromeWanted)
-    val settingsOpenNow by rememberUpdatedState(settingsOpen)
-    val sourcesOpenNow by rememberUpdatedState(sourcesOpen)
-    val episodesOpenNow by rememberUpdatedState(episodesOpen)
-    val nextCardNow by rememberUpdatedState(nextCardVisible)
-    val skipWindowNow by rememberUpdatedState(skipAutoWindow)
-    val skipFocusedNow by rememberUpdatedState(skipPillFocused)
-    val pillFocusedNow by rememberUpdatedState(tvPillFocused)
+    val chromeWantedNow get() = chromeWanted
+    val settingsOpenNow get() = settingsOpen
+    val sourcesOpenNow get() = sourcesOpen
+    val episodesOpenNow get() = episodesOpen
+    val nextCardNow get() = nextCardVisible
+    val skipWindowNow get() = skipAutoWindow
+    val skipFocusedNow get() = skipPillFocused
+    val pillFocusedNow get() = tvPillFocused
     var chromeMounted by  mutableStateOf(false)
 
     var playerNoteAlpha: Float = 0f
@@ -10856,7 +10870,7 @@ internal fun PlayerContent(c: PlayerController) {
                     iconDoor(
                         Icons.Filled.PictureInPictureAlt, "PiP",
                         Modifier
-                    ) { c.pipAction.invoke() }
+                    ) { c.pipAction?.invoke() }
                 }
                 // Optional button (Patch F3): Settings
                 // may hide; Lock/PiP never do. gearGate
@@ -12281,7 +12295,7 @@ internal fun PlayerContent(c: PlayerController) {
                                     )
                                 },
                                 linkIndex = idx,
-                                slotId = c.videos[idx].hoster.slotId.ifBlank { c.videos[idx].hoster.key },
+                                slotId = c.videos[idx].hoster.slotId,
                                 stableKey = qualityRowStableKey(
                                     c.videos[idx], rowTypeForRow
                                 ) + if (bandwidthOnly) {
@@ -12760,6 +12774,8 @@ internal fun PlayerContent(c: PlayerController) {
                                                         ", "
                                                     ).takeIf {
                                                         it.isNotBlank()
+                                                    }?.let {
+                                                        "$it audio"
                                                     },
                                                 variant
                                                     .subtitleLanguages
@@ -12767,6 +12783,8 @@ internal fun PlayerContent(c: PlayerController) {
                                                         ", "
                                                     ).takeIf {
                                                         it.isNotBlank()
+                                                    }?.let {
+                                                        "$it subs"
                                                     }
                                             ).joinToString(
                                                 " \u00b7 "
@@ -12780,7 +12798,29 @@ internal fun PlayerContent(c: PlayerController) {
                                             // (gate P2): kept
                                             // by bitrate.
                                             bitrate = variant
-                                                .bitrate ?: 0
+                                                .bitrate ?: 0,
+                                            audioLanguage =
+                                                variant
+                                                    .audioLanguages
+                                                    .joinToString(
+                                                        ", "
+                                                    ),
+                                            subtitleLanguage =
+                                                variant
+                                                    .subtitleLanguages
+                                                    .joinToString(
+                                                        ", "
+                                                    ),
+                                            identity =
+                                                variant.slotId +
+                                                    "|" +
+                                                    variant.title +
+                                                    "|" +
+                                                    (variant.height
+                                                        ?: 0) +
+                                                    "|" +
+                                                    (variant.bitrate
+                                                        ?: 0)
                                         )
                                     }
                                     // Show all it gives
@@ -12791,9 +12831,9 @@ internal fun PlayerContent(c: PlayerController) {
                         }
                     },
                     onStatedVariant = {
-                        slotId, height, c.args.title, bitrate ->
+                        slotId, height, title, bitrate ->
                         c.pickStatedVariant(
-                            slotId, height, c.args.title,
+                            slotId, height, title,
                             bitrate
                         )
                     },
@@ -14306,14 +14346,15 @@ internal fun PlayerCore(args: PlayerCoreArgs) {
     // The selected file itself, sign aside: the
     // timing pick reads this to tell the truth
     // before the new offset recomposes.
+    val earlierLinkNow = c.earlierLink
     c.earlierFileEntry = if (
         c.subPref != "off" &&
-        c.earlierLink != null &&
-        !c.earlierLink.hardSubbed &&
-        c.earlierLink.subType != "hard"
+        earlierLinkNow != null &&
+        !earlierLinkNow.hardSubbed &&
+        earlierLinkNow.subType != "hard"
     ) {
         c.earlierSelectedExtIdx?.let { idx ->
-            c.earlierLink.subtitleUrls.getOrNull(idx)
+            earlierLinkNow.subtitleUrls.getOrNull(idx)
         }
     } else {
         null
@@ -14323,11 +14364,12 @@ internal fun PlayerCore(args: PlayerCoreArgs) {
     } else {
         null
     }
+    val earlierEntryNow = c.earlierEntry
     c.earlierFetchKey = if (
-        c.earlierLink != null && c.earlierEntry != null
+        earlierLinkNow != null && earlierEntryNow != null
     ) {
-        c.earlierLink.url + "|" + c.earlierSelectedExtIdx +
-            "|" + c.earlierEntry.second
+        earlierLinkNow.url + "|" + c.earlierSelectedExtIdx +
+            "|" + earlierEntryNow.second
     } else {
         ""
     }
@@ -14756,7 +14798,7 @@ internal fun PlayerCore(args: PlayerCoreArgs) {
             c.controlsVisible = true
         }
     }
-    c.pipAction: (() -> Unit)? = if (
+    c.pipAction = if (
         c.context.isTv() ||
         !c.context.packageManager.hasSystemFeature(
             android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE
@@ -17730,7 +17772,10 @@ internal fun PlayerCore(args: PlayerCoreArgs) {
         tracksReady = c.tracksReady,
         selectedLabel = c.subtitleOptions
             .firstOrNull { it.selected }?.label,
-        hasOptions = c.subtitleOptions.isNotEmpty()
+        hasOptions = c.subtitleOptions.isNotEmpty(),
+        hasStatedFiles =
+            c.currentLink?.subtitleUrls?.isNotEmpty()
+                == true
     )
 
     // Effective quality types (1.22.11, row 98): parsed

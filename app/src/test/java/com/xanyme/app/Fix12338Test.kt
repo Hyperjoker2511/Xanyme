@@ -2,7 +2,15 @@ package com.xanyme.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import com.xanyme.app.data.ExtensionBridge
+import com.xanyme.app.data.StreamWalkPolicy
+import eu.kanade.tachiyomi.animesource.model.Track
+import eu.kanade.tachiyomi.animesource.model.Video
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Headers
 import org.junit.Test
 import java.io.File
 
@@ -77,5 +85,54 @@ class Fix12338Test {
         // process-death restore is preserved.
         assertTrue(src.contains("rememberSaveable"))
         assertTrue(controller.contains("externalDecisionMadeState"))
+    }
+
+    @Test fun dedupeTwinsExactSet() {
+        fun v(
+            url: String = "https://cdn.example/v.m3u8",
+            headers: Headers? = null,
+            internalData: String = "",
+            memo: JsonObject = JsonObject(emptyMap()),
+            audios: List<Track> = emptyList()
+        ) = Video(
+            videoUrl = url, videoTitle = "720p",
+            resolution = 720, headers = headers,
+            audioTracks = audios,
+            internalData = internalData, memo = memo,
+            initialized = true
+        )
+        val twins = listOf(
+            v(),
+            v(url = "https://cdn.example/other.m3u8"),
+            v(headers = Headers.headersOf(
+                "Cookie", "session=abc")),
+            // Codec/action fact only in internalData.
+            v(internalData = "codec=h265"),
+            // Codec fact only in memo.
+            v(memo = JsonObject(mapOf(
+                "codec" to JsonPrimitive("av1")))),
+            v(audios = listOf(
+                Track("https://cdn.example/hi.m4a", "hi")))
+        )
+        // Exact set: all six survive dedupe; an
+        // exact copy of the first does not add one.
+        val keys = (twins + v()).map {
+            ExtensionBridge.videoDedupeKey(it)
+        }.toSet()
+        assertEquals(6, keys.size)
+    }
+
+    @Test fun downloadOriginNeverStrikesOrParks() {
+        val p = StreamWalkPolicy
+        val download = StreamWalkPolicy.RoadOrigin.DOWNLOAD
+        assertFalse(p.originManual(download))
+        assertFalse(p.strikeAllowed(download, false, false))
+        assertFalse(p.parkDroppedAllowed(download))
+        // Only actual Play/Tap park a dropped row.
+        assertEquals(
+            listOf(true, true, false, false, false, false),
+            StreamWalkPolicy.RoadOrigin.values()
+                .map { p.parkDroppedAllowed(it) }
+        )
     }
 }

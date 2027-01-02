@@ -379,7 +379,7 @@ object DownloadEngine {
                     withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                         // The viewer's Download tap: manual resolve,
                         // never gate-blocked.
-                        ExtensionBridge.videos(source, episode, manual = true)
+                        ExtensionBridge.videos(source, episode, manual = true, origin = StreamWalkPolicy.RoadOrigin.DOWNLOAD)
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -473,6 +473,7 @@ object DownloadEngine {
                 val out = withTimeoutOrNull(RESOLVE_TIMEOUT_MS) {
                     com.xanyme.app.ui.screens.VideoResolver.resolveDetailed(
                         mediaId, episodeNumber, pref, database, manual = true,
+                        origin = StreamWalkPolicy.RoadOrigin.DOWNLOAD,
                         preferredSubType =
                             PlaybackSettings.preferredSubType(context)
                     )
@@ -1569,7 +1570,7 @@ object DownloadEngine {
                 val episode = episodes.firstOrNull { it.url == item.episodeUrl }
                     ?: episodes.firstOrNull { it.episode_number.toInt() == item.episodeNumber }
                     ?: return null
-                val videos = ExtensionBridge.videos(source, episode, manual = false)
+                val videos = ExtensionBridge.videos(source, episode, manual = false, origin = StreamWalkPolicy.RoadOrigin.DOWNLOAD)
                 val video = pickVideo(
                     videos,
                     appContext?.let {
@@ -1600,6 +1601,7 @@ object DownloadEngine {
                 item.mediaId, item.episodeNumber,
                 item.sourceId.takeUnless { it.isBlank() || it == "auto" },
                 database, manual = false,
+                origin = StreamWalkPolicy.RoadOrigin.DOWNLOAD,
                 preferredSubType = appContext?.let {
                     PlaybackSettings.preferredSubType(it)
                 } ?: PlaybackSettings.DEFAULT_SUB_TYPE

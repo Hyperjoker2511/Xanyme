@@ -199,13 +199,13 @@ class OuterUi12325ContractTest {
         assertEquals("Sub", subTypeLabel("sub"))
         assertEquals("Soft sub", subTypeLabel("soft"))
         assertEquals(
-            listOf("sub", "soft", "dub", "hard", ""),
+            listOf("sub", "soft", "dub", "hard", "multi", ""),
             QUALITY_TYPE_SECTIONS
         )
         assertEquals(
             listOf(
                 "Sub", "Soft sub", "Dub", "Hard sub",
-                "Not stated"
+                "Sub & Dub", "Type not stated"
             ),
             QUALITY_TYPE_SECTIONS.map {
                 qualityTypeSectionLabel(it)

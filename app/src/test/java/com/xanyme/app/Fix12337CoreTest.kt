@@ -625,11 +625,11 @@ class Fix12337CoreTest {
         val p = StreamWalkPolicy
         val o = StreamWalkPolicy.RoadOrigin::class.java.enumConstants
         assertEquals(
-            listOf(true, true, false, false, false),
+            listOf(true, true, false, false, false, false),
             o.map { p.originManual(it) }
         )
         assertEquals(
-            listOf(true, true, false, false, false),
+            listOf(true, true, false, false, false, false),
             o.map { p.strikeAllowed(it, false, false) }
         )
         // Timeout/429 never strike, any origin.
@@ -642,7 +642,7 @@ class Fix12337CoreTest {
         // Dropped parks: play/tap/self-test yes,
         // details/load-all never.
         assertEquals(
-            listOf(true, true, false, false, true),
+            listOf(true, true, false, false, false, false),
             o.map { p.parkDroppedAllowed(it) }
         )
         // Pin segment only when stated (compat).

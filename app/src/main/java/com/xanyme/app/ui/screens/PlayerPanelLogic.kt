@@ -433,7 +433,7 @@ internal fun subDubPill(group: String): String? =
  * "" is the Not stated section.
  */
 internal val QUALITY_TYPE_SECTIONS =
-    listOf("sub", "soft", "dub", "hard", "")
+    listOf("sub", "soft", "dub", "hard", "multi", "")
 
 internal fun qualityTypeSectionLabel(section: String): String =
     when (section) {
@@ -441,7 +441,8 @@ internal fun qualityTypeSectionLabel(section: String): String =
         "soft" -> "Soft sub"
         "dub" -> "Dub"
         "hard" -> "Hard sub"
-        else -> ""
+        "multi" -> "Sub & Dub"
+        else -> "Type not stated"
     }
 
 /**
@@ -493,7 +494,7 @@ internal fun qualityTypeSectionOf(
         // Dual audio+subtitle server (Dub plus a
         // subtitle type): neutral, never forced
         // into either bucket.
-        "dub" in stated && stated.size > 1 -> ""
+        "dub" in stated && stated.size > 1 -> "multi"
         stated.size == 1 -> stated.first()
         // Hard+soft both stated: hard is what the
         // picture carries; soft+bare sub reads soft.
@@ -861,7 +862,10 @@ internal data class ServerLinkQuality(
     val title: String = "",
     val type: String = "",
     val audioLanguage: String = "",
-    val subtitleLanguage: String = ""
+    val subtitleLanguage: String = "",
+    // Full identity string (1.23.38): URL/headers/
+    // codec/track signature from the caller.
+    val identity: String = ""
 )
 
 /** A master-variant quality of the playing stream,
@@ -890,7 +894,8 @@ internal data class ServerVariantQuality(
     val stated: Boolean? = null,
     val type: String = "",
     val audioLanguage: String = "",
-    val subtitleLanguage: String = ""
+    val subtitleLanguage: String = "",
+    val identity: String = ""
 )
 
 internal enum class ServerQualityAction {
@@ -919,7 +924,8 @@ internal data class PlannedServerQuality(
     // row's identity survives planning whole.
     val type: String = "",
     val audioLanguage: String = "",
-    val subtitleLanguage: String = ""
+    val subtitleLanguage: String = "",
+    val identity: String = ""
 )
 
 /** TV focus claimant on the qualities page: the
@@ -1071,7 +1077,8 @@ internal fun planServerQualities(
             bitrate = variant.bitrate,
             type = variant.type,
             audioLanguage = variant.audioLanguage,
-            subtitleLanguage = variant.subtitleLanguage
+            subtitleLanguage = variant.subtitleLanguage,
+            identity = variant.identity
         )
     }
     links.forEach { link ->
@@ -1101,7 +1108,8 @@ internal fun planServerQualities(
             title = link.title,
             type = link.type,
             audioLanguage = link.audioLanguage,
-            subtitleLanguage = link.subtitleLanguage
+            subtitleLanguage = link.subtitleLanguage,
+            identity = link.identity
         )
     }
     // Identity dedupe (1.23.37): only exact
@@ -1116,13 +1124,11 @@ internal fun planServerQualities(
     val deduped = rows
         .groupBy { row ->
             listOf(
-                if (row.action ==
-                    ServerQualityAction.STATED_VARIANT
-                ) {
-                    "stated"
-                } else {
-                    "playable"
-                },
+                // Stated link, manifest variant and
+                // stated variant are distinct choices
+                // (1.23.38) — never merged by height.
+                row.action.name,
+                row.identity.trim().lowercase(),
                 row.slotId.trim().lowercase(),
                 row.height?.toString() ?: "factless",
                 row.bitrate.toString(),
@@ -1418,9 +1424,9 @@ internal fun dedupeDetailParts(
             if (part.isBlank()) continue
             if (!seen.add(part.lowercase())) continue
             parts += part
-            if (parts.size >= 4) break
+            if (parts.size >= 8) break
         }
-        if (parts.size >= 4) break
+        if (parts.size >= 8) break
     }
     return parts.joinToString(" \u00b7 ")
         .takeIf { it.isNotBlank() }
