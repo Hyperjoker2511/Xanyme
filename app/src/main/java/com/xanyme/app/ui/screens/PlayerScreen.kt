@@ -12307,10 +12307,6 @@ internal fun PlayerCore(
                 "player_variant_height", variantManualHeight
             )
             .apply()
-        if (height <= 0 && bitrate > 0) {
-            selectVariantByBitrate(bitrate)
-            return
-        }
         if (height <= 0) {
             exoPlayer.trackSelectionParameters =
                 exoPlayer.trackSelectionParameters.buildUpon()
@@ -16315,7 +16311,13 @@ internal fun PlayerCore(
                     },
                     variantOptions = variantOptions,
                     variantManualHeight = effectiveVariantHeight,
-                    onVariant = { h, br -> selectVariant(h, br) },
+                    onVariant = { h, br ->
+                        if (h <= 0 && br > 0) {
+                            selectVariantByBitrate(br)
+                        } else {
+                            selectVariant(h, br)
+                        }
+                    },
                     // Stated qualities of every
                     // details-filled server (1.23.30),
                     // refreshed on fill progress ticks;
