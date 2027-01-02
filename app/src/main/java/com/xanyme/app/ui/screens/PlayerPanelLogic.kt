@@ -1060,6 +1060,15 @@ internal fun planServerQualities(
             compareByDescending<PlannedServerQuality> {
                 it.height ?: 0
             }.thenByDescending { it.bitrate }
+                .thenBy {
+                    // Playable link first at same height.
+                    when (it.action) {
+                        ServerQualityAction.LINK,
+                        ServerQualityAction.AUTO_LINK -> 0
+                        ServerQualityAction.VARIANT -> 1
+                        else -> 2
+                    }
+                }
         )
     val auto = when {
         adaptiveMaster -> PlannedServerQuality(

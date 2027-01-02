@@ -534,8 +534,7 @@ class PlayerServerTab12322Test {
         assertTrue(planned[0].playing)
         // Details stated once, short.
         assertEquals(
-            "2.5 Mbps \u00b7 English audio \u00b7 " +
-                "English subs",
+            "2.5 Mbps \u00b7 English audio",
             planned[0].detail
         )
         assertEquals(
