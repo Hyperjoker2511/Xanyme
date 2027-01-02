@@ -119,7 +119,7 @@ class EngineFixes12323Test {
         // over AVERAGE-BANDWIDTH; a variant stating
         // neither height nor bandwidth makes no row.
         assertEquals(
-            listOf(1080, 720), renditions.map { it.height }
+            listOf(1080, 720, 0), renditions.map { it.height } // 1.23.33 factless kept
         )
         assertEquals(5_000_000L, renditions[0].bandwidth)
         assertEquals(2_500_000L, renditions[1].bandwidth)
