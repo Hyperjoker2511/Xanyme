@@ -143,6 +143,63 @@ object TitleMatcher {
         data class Errored(val error: Throwable) : Outcome
     }
 
+
+    // ---- Title acceptance (1.23.34 wrong-anime fix) ----
+    // A search result is NEVER accepted on rank alone:
+    // Naruto returned first for Apothecary played as
+    // Apothecary. Acceptance needs distinctive-token
+    // identity with an AniList name variant.
+    private val stopTokens = setOf(
+        "the","a","an","no","wa","ga","ni","to","of",
+        "season","part","cour","tv","anime","dub","sub"
+    )
+    internal fun titleTokens(title: String): List<String> =
+        title.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .split(" ").map { it.trim() }
+            .filter { it.isNotBlank() && it !in stopTokens }
+    private fun seasonOf(title: String): Int? =
+        Regex("""(?:season|s)\s*(\d+)""")
+            .find(title.lowercase())?.groupValues?.get(1)
+            ?.toIntOrNull()
+            ?: Regex("""(\d+)(?:st|nd|rd|th)\s+season""")
+                .find(title.lowercase())?.groupValues?.get(1)
+                ?.toIntOrNull()
+    /** 0..1 identity score of a source title against
+     *  the AniList name set. 0 = no distinctive token
+     *  in common (different anime, reject). */
+    internal fun titleScore(
+        candidate: String, variants: List<String>
+    ): Double {
+        val ct = titleTokens(candidate).toSet()
+        if (ct.isEmpty()) return 0.0
+        var best = 0.0
+        for (v in variants) {
+            val vt = titleTokens(v).toSet()
+            if (vt.isEmpty()) continue
+            // Season stated on both sides must agree.
+            val cs = seasonOf(candidate); val vs = seasonOf(v)
+            if (cs != null && vs != null && cs != vs) continue
+            if (cs != null && vs == null && cs > 1) continue
+            val inter = ct.intersect(vt).size.toDouble()
+            if (inter == 0.0) continue
+            val jaccard = inter / ct.union(vt).size
+            val containment = inter / minOf(ct.size, vt.size)
+            // Single distinctive token titles (Naruto,
+            // Bleach) need exact token identity.
+            val score = if (minOf(ct.size, vt.size) == 1) {
+                if (ct == vt) 1.0 else 0.0
+            } else {
+                maxOf(jaccard, containment * 0.9)
+            }
+            if (score > best) best = score
+        }
+        return best
+    }
+    internal fun titleAccepted(
+        candidate: String, variants: List<String>
+    ): Boolean = titleScore(candidate, variants) >= 0.5
+
     suspend fun match(
         source: AnimeCatalogueSource,
         media: Media,
@@ -156,7 +213,7 @@ object TitleMatcher {
         // pairing still wins over it.
         lastPlayed: LastPlayedIdentity? = null
     ): Outcome {
-        val cacheKey = "${media.id}:${source.id}"
+        val cacheKey = "v2:${media.id}:${source.id}"
         // 1. A stored pairing wins outright; failing that,
         // the last-played entry on its own source.
         // (animeUrl, animeTitle, paired)
@@ -174,12 +231,21 @@ object TitleMatcher {
             }
             when {
                 ref != null && ref.sourceId == source.id &&
-                    ref.mediaId > 0 && ref.animeUrl.isNotBlank() ->
+                    ref.mediaId == media.id &&
+                    ref.animeUrl.isNotBlank() ->
                     Triple(ref.animeUrl, ref.animeTitle, true)
                 lastPlayed != null && lastPlayed.usable &&
                     lastPlayed.sourceId == source.id &&
-                    (lastPlayed.mediaId == 0 ||
-                        lastPlayed.mediaId == media.id) ->
+                    lastPlayed.mediaId == media.id &&
+                    // Unpoison: a last-played title that
+                    // shares no identity with this show
+                    // (Naruto under Apothecary) is refused
+                    // and fresh matching runs instead.
+                    (lastPlayed.animeTitle.isBlank() ||
+                        titleAccepted(
+                            lastPlayed.animeTitle,
+                            nameVariants(media)
+                        )) ->
                     Triple(
                         lastPlayed.animeUrl,
                         lastPlayed.animeTitle, false
@@ -233,7 +299,15 @@ object TitleMatcher {
         // source" must actually search again, not replay the
         // ten-minute-old miss. Found cache still serves.
         cached(cacheKey)?.let {
-            if (!(manual && it is Outcome.NotFound)) return it
+            if (it is Outcome.Found && !it.paired &&
+                !titleAccepted(
+                    it.anime.title, nameVariants(media)
+                )
+            ) {
+                cache.remove(cacheKey)
+            } else if (!(manual && it is Outcome.NotFound)) {
+                return it
+            }
         }
 
         // 3. Search the name set — but stop early (1.18.4):
@@ -246,6 +320,7 @@ object TitleMatcher {
         val variants = nameVariants(media)
         var weak: SAnime? = null
         var weakVariant: String? = null
+        var weakScore = 0.0
         try {
             for ((index, variant) in variants.withIndex()) {
                 if (index >= 3) break
@@ -271,22 +346,27 @@ object TitleMatcher {
                     // usable match; keep looking.
                     continue
                 }
-                if (weak == null) {
-                    weak = results.first()
-                    weakVariant = variant
+                // Best-scoring ACCEPTED result only;
+                // rank alone never accepts (Naruto
+                // first for Apothecary = NotFound).
+                for (r in results) {
+                    val sc = titleScore(r.title, variants)
+                    if (sc >= 0.5 && sc > weakScore) {
+                        weak = r; weakVariant = variant
+                        weakScore = sc
+                    }
                 }
             }
             val candidate = weak ?: return store(cacheKey, Outcome.NotFound)
             val eps = ExtensionBridge.episodes(source, candidate, manual)
                 .sortedBy { it.episode_number }
-            return store(
-                cacheKey,
-                if (eps.isEmpty()) {
-                    Outcome.NotFound
-                } else {
-                    Outcome.Found(candidate, eps, matchedVariant = weakVariant, paired = false)
-                }
-            )
+            // Weak (similarity) Found is never cached:
+            // a bad match must self-heal next entry.
+            return if (eps.isEmpty()) {
+                store(cacheKey, Outcome.NotFound)
+            } else {
+                Outcome.Found(candidate, eps, matchedVariant = weakVariant, paired = false)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {

@@ -1497,15 +1497,25 @@ internal fun PlayerSettingsPanel(
         }
     }
     val nowPlayingText = livePlayingRow?.let { row ->
-        nowPlayingLabel(
-            server = com.xanyme.app.data
-                .StreamWalkPolicy.hosterDisplayLabel(
-                    row.server
-                ),
-            type = nowPlayingType,
-            language = row.language,
-            quality = nowPlayingQuality
+        val server = com.xanyme.app.data
+            .StreamWalkPolicy.hosterDisplayLabel(
+                row.server
+            )
+        val variant = variantOptions
+            .firstOrNull { it.playingNow }
+        val identity = playingIdentityLine(
+            type = nowPlayingType.ifBlank { null },
+            audioLanguage = row.language
+                .ifBlank { null },
+            subtitleLanguage = null,
+            height = row.resolution,
+            autoPlayingHeight = if (
+                row.isMasterAuto &&
+                variant != null && variant.height > 0
+            ) variant.height else null
         )
+        if (server.isBlank()) identity
+        else "$server \u00b7 $identity"
     } ?: ""
     // First choices from the frozen snapshot: type,
     // split by language only where it really splits;

@@ -947,16 +947,14 @@ internal fun planServerQualities(
         }
         val bandwidthOnly = variant.height <= 0
         rows += PlannedServerQuality(
-            key = when {
-                bandwidthOnly &&
-                    variant.bitrate > 0 ->
-                    "bw:" + variant.bitrate
-                bandwidthOnly ->
-                    "t:" + variant.slotId + ":" +
-                        variant.title.lowercase() + ":" +
-                        (variant.detail ?: "").lowercase()
-                else -> "h:" + variant.height
-            },
+            // Full identity key: same-height variants
+            // with distinct bitrate/detail/title are
+            // distinct rows (show-all) and MUST NOT
+            // share a Lazy key (duplicate-key crash).
+            key = "v:" + variant.slotId + ":" +
+                variant.height + ":" + variant.bitrate +
+                ":" + variant.title.lowercase() + ":" +
+                (variant.detail ?: "").lowercase(),
             label = when {
                 bandwidthOnly &&
                     variant.bitrate > 0 ->
@@ -989,11 +987,9 @@ internal fun planServerQualities(
             // index / variant-vs-link winner (ghost):
             // the same 720p row keeps one identity as
             // arrivals land. Heightless keeps its link.
-            key = if (h != null) {
-                "h:" + h
-            } else {
-                "link:heightless:" + link.linkIndex
-            },
+            key = "link:" + link.linkIndex + ":" +
+                (h?.toString() ?: "") + ":" +
+                (link.detail ?: "").lowercase(),
             // Heightless-only quality: plain
             // "Default", never "Not stated".
             label = h?.let { "${it}p" } ?: "Default",

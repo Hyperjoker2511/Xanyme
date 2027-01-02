@@ -1401,8 +1401,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         if (settingsMatches("data saver quality cap save data") && sectionVisible("playback")) item {
             SettingSwitch(
-                "Data saver",
-                "New episodes start at 480p or lower to save data — your quality pick returns when this is off",
+                "Start at 480p (data saver)",
+                "New episodes start at 480p or lower on any connection — your quality pick returns when this is off",
                 dataSaverOn,
                 isTv = isTv
             ) {
@@ -2227,8 +2227,8 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
         }
         if (settingsMatches("notifications notification alerts android") && sectionVisible("about")) item {
             SettingRow(
-                "Notifications",
-                "Opens Android's notification settings for Xanyme",
+                "Android notifications",
+                "Opens Android's notification settings — episode alerts are not in this build yet",
                 if (notificationsOn) "On" else "Off",
                 isTv = isTv,
                 trailingButton = "Open"

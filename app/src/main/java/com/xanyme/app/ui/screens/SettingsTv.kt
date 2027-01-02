@@ -1233,7 +1233,7 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingRow(
                                         icon = Icons.Filled.NotificationsActive,
-                                        title = "Notifications",
+                                        title = "Android notifications",
                                         subtitle = "Opens Android's notification settings for Xanyme",
                                         value = if (tvNotificationsOn) {
                                             "On"
@@ -1503,8 +1503,8 @@ internal fun TvSettingsHub(
                                     TvSettingDivider()
                                     TvSettingSwitchRow(
                                         icon = Icons.Filled.DataSaverOn,
-                                        title = "Data saver",
-                                        subtitle = "New episodes start at 480p or lower to save data — your quality pick returns when this is off",
+                                        title = "Start at 480p (data saver)",
+                                        subtitle = "New episodes start at 480p or lower on any connection — your quality pick returns when this is off",
                                         checked = tvDataSaverOn
                                     ) {
                                         tvDataSaverOn = it

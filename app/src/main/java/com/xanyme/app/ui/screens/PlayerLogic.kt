@@ -4131,8 +4131,9 @@ object VideoResolver {
             // there yet, source down): matching below is
             // the fallback, last-played source first in it.
         }
-        val media = AniListApi.mediaById(mediaId)
-            ?: return@withContext ResolveOutcome.Failure(
+        val media = withTimeoutOrNull(5_000L) {
+            AniListApi.mediaById(mediaId)
+        } ?: return@withContext ResolveOutcome.Failure(
                 "Finding the show",
                 "Couldn't load this anime's details. Check the connection and try again."
             )
@@ -4281,6 +4282,27 @@ object VideoResolver {
             if (alternative) alternativesTried++
             val attemptStartedAt =
                 System.currentTimeMillis()
+            // ONE 20s attempt clock per source
+            // (owner bound): matching + videos nest
+            // inside it, no leg overdraws. Alternatives
+            // keep their shorter probe total.
+            val attemptBudgetMs = if (alternative) {
+                (if (manual) policy.FAILOVER_ALT_MATCH_MS +
+                    policy.FAILOVER_ALT_PROBE_MS
+                else policy.FAILOVER_ALT_MATCH_BACKGROUND_MS +
+                    policy.FAILOVER_ALT_PROBE_BACKGROUND_MS)
+            } else if (sourceIndex == 0 &&
+                exclude.isEmpty()
+            ) {
+                // Direct road + AniList time already
+                // spent charges against this attempt.
+                (20_000L - (attemptStartedAt -
+                    resolveStartedAt)).coerceAtLeast(3_000L)
+            } else 20_000L
+            fun attemptRemainingMs(): Long =
+                attemptBudgetMs -
+                    (System.currentTimeMillis() -
+                        attemptStartedAt)
             var stage = "Finding the show"
             try {
                 // Round 1: each source attempt is hard-bounded —
@@ -4318,7 +4340,15 @@ object VideoResolver {
                         resolveTotalMs,
                         System.currentTimeMillis() -
                             resolveStartedAt
-                    ).coerceAtLeast(1_000L)
+                    ).coerceAtMost(
+                        attemptRemainingMs()
+                    )
+                if (matchTimeout < 1_000L) {
+                    throw java.util.concurrent
+                        .TimeoutException(
+                            "20 second source attempt reached"
+                        )
+                }
                 val match = when (val out = withTimeoutOrNull(matchTimeout) {
                     com.xanyme.app.data.TitleMatcher.match(
                         source, media, db,
@@ -4366,7 +4396,7 @@ object VideoResolver {
                         resolveTotalMs,
                         System.currentTimeMillis() -
                             resolveStartedAt
-                    )
+                    ).coerceAtMost(attemptRemainingMs())
                 if (attemptTimeout < 1_000L) {
                     throw java.util.concurrent
                         .TimeoutException(
@@ -4773,10 +4803,40 @@ internal fun fallbackStreamHeadersFor(headers: Map<String, String>): Map<String,
     headers.filterKeys { name ->
         !name.equals("Referer", ignoreCase = true) &&
             !name.equals("Origin", ignoreCase = true) &&
+            !name.equals("Cookie", ignoreCase = true) &&
+            !name.equals("Authorization", ignoreCase = true) &&
             !name.equals("Host", ignoreCase = true) &&
             !name.equals("Content-Length", ignoreCase = true) &&
             !name.equals("Connection", ignoreCase = true)
     }.ifEmpty { mapOf("User-Agent" to DEFAULT_UA) }
+
+/** Header ladder for a refused stream, in order:
+ *  stream-host Referer synthesis, then clean (no
+ *  Referer/Origin/Cookie/Auth). Original headers
+ *  always tried first by the caller. */
+internal fun headerLadderFor(
+    streamUrl: String,
+    headers: Map<String, String>
+): List<Map<String, String>> {
+    val host = runCatching {
+        java.net.URI(streamUrl).let {
+            if (it.scheme != null && it.host != null) {
+                it.scheme + "://" + it.host + "/"
+            } else null
+        }
+    }.getOrNull()
+    val out = mutableListOf<Map<String, String>>()
+    if (host != null) {
+        val withHost = headers.filterKeys {
+            !it.equals("Referer", true) &&
+                !it.equals("Origin", true)
+        } + ("Referer" to host)
+        if (withHost != headers) out += withHost
+    }
+    val clean = fallbackStreamHeadersFor(headers)
+    if (clean != headers && clean !in out) out += clean
+    return out
+}
 
 /**
  * Bounded 4 KB sniff of a stream URL's leading bytes and Content-Type
@@ -4859,9 +4919,11 @@ internal fun fetchStreamHeadDetailed(
         if (noRange != null) return noRange
     }
     if (firstCode == 401 || firstCode == 403) {
-        val fallbackHeaders = fallbackStreamHeadersFor(headers)
-        if (fallbackHeaders.size != headers.size) {
-            val (fb, fbCode) = probeOnce(fallbackHeaders, withRange = true, fallbackFlag = true)
+        for (variant in headerLadderFor(streamUrl, headers)) {
+            val (fb, fbCode) = probeOnce(variant, withRange = true, fallbackFlag = true)
+            if (fbCode == 429) {
+                return StreamHeadResult(ByteArray(0), null, 429, true)
+            }
             if (fb != null) return fb
         }
     }

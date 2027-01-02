@@ -706,12 +706,12 @@ fun SessionPlayerScreen(
             emptyList(), null, failureReason = reason
         )
         val results = try {
-            if (legMs(if (probe) 6_000L else 60_000L) < 1_000L) {
+            if (legMs(6_000L) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
                 )
             }
-            withTimeoutOrNull(legMs(if (probe) 6_000L else 60_000L)) {
+            withTimeoutOrNull(legMs(6_000L)) {
                 ExtensionBridge.search(
                     source, req.title, manual = !probe
                 )
@@ -723,32 +723,27 @@ fun SessionPlayerScreen(
         } catch (t: Throwable) {
             return fail(t.plainUserReason())
         }
-        fun norm(v: String): String = v.lowercase()
-            .replace(Regex("[^a-z0-9]+"), " ").trim()
-        val wanted = norm(req.title)
-        val anime = results.minByOrNull { candidate ->
-            val got = norm(candidate.title)
-            when {
-                got == wanted -> 0
-                got.contains(wanted) || wanted.contains(got) -> 1
-                else -> 2 + wanted.split(" ")
-                    .count { it.isNotBlank() && it !in got.split(" ") }
-            }
-        } ?: return fail("Couldn't find it on ${source.name}")
-        // No shared title words at all: not this show.
-        val wantedWords = wanted.split(" ").filter { it.length > 2 }
-        if (wantedWords.isNotEmpty() &&
-            wantedWords.none { it in norm(anime.title).split(" ") }
-        ) {
-            return fail("Couldn't find it on ${source.name}")
-        }
+        // Identity acceptance, same gate as
+        // TitleMatcher: best distinctive-token score,
+        // below threshold = not this show (never
+        // rank-first wrong anime).
+        val anime = results
+            .map { it to com.xanyme.app.data
+                .TitleMatcher.titleScore(
+                    it.title, listOf(req.title)
+                ) }
+            .filter { it.second >= 0.5 }
+            .maxByOrNull { it.second }?.first
+            ?: return fail(
+                "Couldn't find it on ${source.name}"
+            )
         val episodes = try {
-            if (legMs(if (probe) 6_000L else 60_000L) < 1_000L) {
+            if (legMs(6_000L) < 1_000L) {
                 return fail(
                     "${source.name} took too long to answer"
                 )
             }
-            withTimeoutOrNull(legMs(if (probe) 6_000L else 60_000L)) {
+            withTimeoutOrNull(legMs(6_000L)) {
                 ExtensionBridge.episodes(
                     source, anime, manual = !probe
                 )
@@ -1004,7 +999,14 @@ fun SessionPlayerScreen(
             }
             if (alternative) alternativesTried++
             val resolved = resolveByTitle(
-                candidate, deadlineAtMs,
+                candidate,
+                // One 20s attempt clock per source.
+                minOf(
+                    deadlineAtMs,
+                    System.currentTimeMillis() +
+                        if (alternative) 16_000L
+                        else 20_000L
+                ),
                 autoTypeGate = !exclusivePick,
                 probe = alternative,
                 preferredTypeOverride = preferredTypeOverride,
@@ -1928,7 +1930,7 @@ internal fun PlayerCore(
         mutableLongStateOf(0L)
     }
     var firstFrameRendered by remember {
-        mutableStateOf(true)
+        mutableStateOf(false)
     }
     var firstFrameFired by remember { mutableStateOf(false) }
     var watchdogState by remember { mutableStateOf(PlaybackWatchdogState()) }
@@ -16975,7 +16977,7 @@ internal fun PlayerCore(
                 TvSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
-                    activePlaying = firstFrameRendered,
+                    activePlaying = firstFrameRendered && !loading,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -16984,7 +16986,7 @@ internal fun PlayerCore(
                 PhoneSourcesPanel(
                     options = sourceOptions,
                     activeKey = activeSourceKeyState,
-                    activePlaying = firstFrameRendered,
+                    activePlaying = firstFrameRendered && !loading,
                     onSelect = { key -> switchSource(key) },
                     onDismiss = { closePanelToControls() },
                     onActivity = { panelActivityTick++ }
@@ -17011,7 +17013,7 @@ internal fun PlayerCore(
                 PhoneEpisodesPanel(
                     episodeNumbers = episodeNumbers,
                     currentEpisode = episodeNumber,
-                    activePlaying = firstFrameRendered,
+                    activePlaying = firstFrameRendered && !loading,
                     onSelect = { n ->
                         episodesOpen = false
                         onSelectEpisode?.invoke(n)
