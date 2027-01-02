@@ -156,7 +156,8 @@ class Fix12338TracksTest {
     }
 
     @Test fun rangeIntegrityExact() {
-        val p = com.xanyme.app.data::parseContentRange
+        val p: (String?) -> Pair<Long?, Long?> =
+            { com.xanyme.app.data.parseContentRange(it) }
         org.junit.Assert.assertEquals(
             100L to 500L, p("bytes 100-499/500")
         )
@@ -181,8 +182,10 @@ class Fix12338TracksTest {
     }
 
     @Test fun indianLanguagesExact() {
-        val c = com.xanyme.app.data.StreamEngine
-            ::canonicalLanguage
+        val c: (String?) -> String? = {
+            com.xanyme.app.data.StreamEngine
+                .canonicalLanguage(it)
+        }
         org.junit.Assert.assertEquals(
             listOf(
                 "Marathi", "Marathi", "Punjabi",
