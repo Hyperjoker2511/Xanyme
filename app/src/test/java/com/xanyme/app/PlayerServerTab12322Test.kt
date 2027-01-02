@@ -522,7 +522,7 @@ class PlayerServerTab12322Test {
         // No adaptive master: no Auto at all, each
         // height exactly once.
         assertEquals(
-            listOf("1080p", "1080p", "720p") // 1.23.33 distinct detail kept,
+            listOf("1080p", "1080p", "720p"),
             planned.map { it.label }
         )
         assertEquals(

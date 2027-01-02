@@ -238,7 +238,7 @@ class Details12330Test {
             )
         )
         assertEquals(
-            listOf(1080, 1080, 720, 480, 360, 240, 144) // 1.23.33 distinct kept,
+            listOf(1080, 1080, 720, 480, 360, 240, 144),
             planned.map { it.height }
         )
         // No fake Auto from stated variants.
