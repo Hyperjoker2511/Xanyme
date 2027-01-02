@@ -660,19 +660,51 @@ object StreamWalkPolicy {
      *  before tap; stated rows show, tap prepares
      *  directly. Plain CDN URLs unaffected. Pure. */
     fun looksSignedUrl(url: String): Boolean {
-        val q = url.substringAfter('?', "")
-            .substringBefore('#')
-        if (q.isBlank()) return false
-        val keys = q.split('&').map {
-            it.substringBefore('=').trim().lowercase()
+        val noFrag = url.substringBefore('#')
+        val q = noFrag.substringAfter('?', "")
+        val path = noFrag.substringBefore('?')
+            .lowercase()
+        // Path-carried tokens.
+        if (Regex(
+                "/(token|sig|signature|auth|hdnea|" +
+                    "hdnts)/"
+            ).containsMatchIn(path) ||
+            path.contains("hdnea=") ||
+            Regex("/eyJ[A-Za-z0-9_-]{10,}")
+                .containsMatchIn(path)
+        ) {
+            return true
         }
+        if (q.isBlank()) return false
+        val keys = q.split('&', ';').map {
+            val raw = it.substringBefore('=')
+                .trim().lowercase()
+            runCatching {
+                java.net.URLDecoder.decode(
+                    raw, "UTF-8"
+                )
+            }.getOrDefault(raw)
+                .replace('-', '_')
+        }
+        val signed = setOf(
+            "token", "signature", "sig", "expires",
+            "expiry", "exp", "nonce", "auth",
+            "access_token", "auth_key", "policy",
+            "md5", "hash", "ttl", "validto",
+            "api_key", "key_pair_id", "verify",
+            "secure", "sign", "hmac", "jwt",
+            "session", "secret", "hdnts", "hdnea",
+            "txsecret", "txtime", "wssecret",
+            "wstime", "cdn_token", "__token__"
+        )
         return keys.any {
-            it in setOf("token", "signature", "sig",
-                "expires", "expiry", "nonce", "auth",
-                "access_token", "x-amz-signature",
-                "x-amz-expires", "hdnts", "hdnea") ||
+            it in signed ||
                 it.endsWith("_token") ||
-                it.endsWith("signature")
+                it.endsWith("signature") ||
+                it.startsWith("x_amz_") ||
+                it.startsWith("x_goog_") ||
+                it.startsWith("x_oss_") ||
+                it.startsWith("x_cos_")
         }
     }
 

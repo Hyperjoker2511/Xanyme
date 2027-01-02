@@ -1864,13 +1864,13 @@ internal fun TvSettingsHub(
                                         icon = Icons.Filled.Subtitles,
                                         title = "Subtitle language",
                                         subtitle = "Subtitle language new episodes try first",
-                                        value = subLang.ifBlank { "English first" }
+                                        value = subLang.ifBlank { "Source default" }
                                     ) {
                                         openPicker(
                                             TvPickerRequest(
                                                 title = "Subtitle language",
                                                 options = languageOptions.map { lang ->
-                                                    lang to lang.ifBlank { "English first" }
+                                                    lang to lang.ifBlank { "Source default" }
                                                 },
                                                 current = subLang,
                                                 onPick = { onSubLangChange(it) }
@@ -3739,7 +3739,11 @@ internal fun TvOptionPicker(
             val claimantValue = options.firstOrNull {
                 it.first == current
             }?.first ?: options.firstOrNull()?.first
-            options.forEach { option ->
+            LazyColumn(
+                modifier = Modifier
+                    .heightIn(max = du(420f))
+            ) {
+            items(options) { option ->
                 val value = option.first
                 val label = option.second
                 val selected = value == current
@@ -3774,6 +3778,7 @@ internal fun TvOptionPicker(
                         )
                     }
                 }
+            }
             }
         }
     }

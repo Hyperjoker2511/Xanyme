@@ -199,3 +199,43 @@ class Fix12338TracksTest {
         )
     }
 }
+
+class Fix12338AuditTest {
+    @Test fun languageCodesExact() {
+        val f: (String) -> String? = {
+            com.xanyme.app.ui.screens
+                .subtitleLanguageCode(it)
+        }
+        org.junit.Assert.assertEquals(
+            listOf("mr", "pa", "ur", "gu", "or",
+                "as", "en-US", "pt-BR"),
+            listOf(
+                f("Marathi"), f("Punjabi"),
+                f("Urdu"), f("Gujarati"),
+                f("Odia"), f("Assamese"),
+                f("en-US"), f("pt-BR")
+            )
+        )
+    }
+
+    @Test fun signedShapesExact() {
+        val f: (String) -> Boolean = {
+            com.xanyme.app.data.StreamWalkPolicy
+                .looksSignedUrl(it)
+        }
+        org.junit.Assert.assertEquals(
+            listOf(true, true, true, true, true,
+                true, false, false),
+            listOf(
+                f("https://x/v.m3u8?exp=1&policy=a"),
+                f("https://x/v.m3u8?md5=a"),
+                f("https://x/token/a/v.m3u8"),
+                f("https://x/v.m3u8?x-goog-signature=a"),
+                f("https://x/v.m3u8?auth_key=a"),
+                f("https://x/v.m3u8?a=1;token=b"),
+                f("https://x/v.m3u8?quality=720"),
+                f("https://x/v.m3u8")
+            )
+        )
+    }
+}

@@ -1463,7 +1463,7 @@ internal fun rankLinkIndices(
     sourceName: String? = null,
     types: List<String>? = null,
     subtitleProof: Map<String, String> = emptyMap(),
-    preferredSubtitleLang: String = "English",
+    preferredSubtitleLang: String = "",
     preferredAudioLang: String = "",
     priorityOrder: List<String> = emptyList(),
     // The viewer's Preferred quality setting: the
@@ -1679,7 +1679,7 @@ internal fun nextFailoverLinkIndex(
     sourceName: String? = null,
     types: List<String>? = null,
     subtitleProof: Map<String, String> = emptyMap(),
-    preferredSubtitleLang: String = "English",
+    preferredSubtitleLang: String = "",
     preferredAudioLang: String = "",
     preferredQuality: Int =
         com.xanyme.app.data.PlaybackSettings.DEFAULT_QUALITY
@@ -3739,7 +3739,10 @@ internal fun Video.toLink(
                 t.lang to cleaned
             }
         }.distinctBy { (lang, u) ->
-            (canonicalLanguageName(lang) ?: lang.lowercase()) + "|" + u
+            // Exact stated label + URL only: SDH /
+            // forced / regional twins at one URL
+            // are distinct choices.
+            lang.trim().lowercase() + "|" + u
         }
     val subtitleUrls = convertTracks("subtitle", subtitleTracks)
     val audioUrls = convertTracks("audio", audioTracks)
@@ -7887,31 +7890,27 @@ internal fun externalResumeMs(
 /** BCP-47 code for a preferred subtitle language
  *  name, for the track selector's preferred-text
  *  language (soft-sub auto-select, 1.22.42). */
-internal fun subtitleLanguageCode(name: String): String? =
-    when (canonicalLanguageName(name)) {
-        "English" -> "en"
-        "Hindi" -> "hi"
-        "Japanese" -> "ja"
-        "Tamil" -> "ta"
-        "Telugu" -> "te"
-        "Malayalam" -> "ml"
-        "Kannada" -> "kn"
-        "Bengali" -> "bn"
-        "Korean" -> "ko"
-        "Chinese" -> "zh"
-        "Spanish" -> "es"
-        "Portuguese" -> "pt"
-        "French" -> "fr"
-        "German" -> "de"
-        "Italian" -> "it"
-        "Russian" -> "ru"
-        "Arabic" -> "ar"
-        "Indonesian" -> "id"
-        "Thai" -> "th"
-        "Vietnamese" -> "vi"
-        else -> name.trim().lowercase()
-            .takeIf { it.matches(Regex("[a-z]{2,3}")) }
+internal fun subtitleLanguageCode(name: String): String? {
+    // Region tag preserved (en-US stays en-US).
+    val raw = name.trim()
+    if (raw.matches(Regex("[A-Za-z]{2,3}-[A-Za-z]{2}"))) {
+        val parts = raw.split("-")
+        return parts[0].lowercase() + "-" +
+            parts[1].uppercase()
     }
+    val canonical = canonicalLanguageName(name)
+    // Reverse of the one language table: every
+    // recognised name maps to its 2-letter code,
+    // Marathi/Punjabi/Urdu included.
+    val fromTable = com.xanyme.app.data.StreamEngine
+        .LANGUAGE_NAMES.entries
+        .firstOrNull {
+            it.value == canonical &&
+                it.key.length == 2
+        }?.key
+    return fromTable ?: raw.lowercase()
+        .takeIf { it.matches(Regex("[a-z]{2,3}")) }
+}
 
 /** One text track of the playing stream, addressed for an
  *  override and named for Diagnostics (1.22.15, row 128). */

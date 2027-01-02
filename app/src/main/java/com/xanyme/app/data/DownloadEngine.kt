@@ -1960,7 +1960,27 @@ object DownloadEngine {
 
     private fun buildRequest(url: String, headers: List<Pair<String, String>>): Request {
         val builder = Request.Builder().url(url)
-        for ((name, value) in headers) builder.header(name, value)
+        // Transport headers never ride stated:
+        // a stated Range would save a partial as
+        // DONE, gzip would save compressed bytes.
+        val banned = setOf(
+            "range", "host", "content-length",
+            "connection", "accept-encoding",
+            "transfer-encoding"
+        )
+        val cookies = headers.filter {
+            it.first.equals("Cookie", true)
+        }.map { it.second }
+        for ((name, value) in headers) {
+            if (name.lowercase() in banned) continue
+            if (name.equals("Cookie", true)) continue
+            builder.header(name, value)
+        }
+        if (cookies.isNotEmpty()) {
+            builder.header(
+                "Cookie", cookies.joinToString("; ")
+            )
+        }
         // App-road marker (stripped by the shared
         // interceptor): downloads are never
         // deadline-cancelled by a resolving candidate.

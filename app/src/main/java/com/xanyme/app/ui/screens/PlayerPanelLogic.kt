@@ -1539,7 +1539,11 @@ private val QUALITY_LANGUAGES = listOf(
     "Chinese", "Spanish", "Portuguese", "French",
     "German", "Italian", "Russian", "Arabic",
     "Tamil", "Telugu", "Malayalam", "Bengali",
-    "Urdu", "Thai", "Vietnamese", "Indonesian"
+    "Marathi", "Punjabi", "Urdu", "Kannada",
+    "Gujarati", "Odia", "Assamese", "Nepali",
+    "Sinhala", "Filipino", "Turkish", "Polish",
+    "Dutch", "Persian", "Malay",
+    "Thai", "Vietnamese", "Indonesian"
 )
 
 /** Stated language inside a pending/dropped name. */

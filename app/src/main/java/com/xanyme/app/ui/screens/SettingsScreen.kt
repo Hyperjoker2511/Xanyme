@@ -1480,7 +1480,7 @@ fun SettingsScreen(isTv: Boolean, onOpenDiagnostics: () -> Unit = {}) {
                 "Subtitle language",
                 "Subtitle language new episodes try first",
                 options = languageOptions.map {
-                    it to it.ifBlank { "English first" }
+                    it to it.ifBlank { "Source default" }
                 },
                 selected = subLang
             ) {

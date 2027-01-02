@@ -12116,7 +12116,7 @@ internal fun PlayerCore(
                             val format = g.getTrackFormat(i)
                             TrackOption(
                                 audioTrackLabel(format), g.isTrackSelected(i),
-                                g, i, format, key = "aud:${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
+                                g, i, format, key = "aud:" + subtitleSnapshotKey(currentLink, currentIndex) + ":${g.mediaTrackGroup.id}:$i:${format.id ?: ""}"
                             )
                         }
                 } ?: emptyList()
