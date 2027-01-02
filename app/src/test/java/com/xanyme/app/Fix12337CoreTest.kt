@@ -615,7 +615,7 @@ class Fix12337CoreTest {
         )
         assertEquals(
             "Quality not stated",
-            p.MasterQualityRow(0, 0L, false).label
+            StreamWalkPolicy.MasterQualityRow(0, 0L, false).label
         )
     }
 
@@ -623,7 +623,7 @@ class Fix12337CoreTest {
 
     @Test fun roadOriginStrikeAndParkTable() {
         val p = StreamWalkPolicy
-        val o = p.RoadOrigin::class.java.enumConstants
+        val o = StreamWalkPolicy.RoadOrigin::class.java.enumConstants
         assertEquals(
             listOf(true, true, false, false, false),
             o.map { p.originManual(it) }
@@ -634,10 +634,10 @@ class Fix12337CoreTest {
         )
         // Timeout/429 never strike, any origin.
         assertFalse(p.strikeAllowed(
-            p.RoadOrigin.TAP, timedOut = true,
+            StreamWalkPolicy.RoadOrigin.TAP, timedOut = true,
             rateLimited = false))
         assertFalse(p.strikeAllowed(
-            p.RoadOrigin.PLAY, timedOut = false,
+            StreamWalkPolicy.RoadOrigin.PLAY, timedOut = false,
             rateLimited = true))
         // Dropped parks: play/tap/self-test yes,
         // details/load-all never.
