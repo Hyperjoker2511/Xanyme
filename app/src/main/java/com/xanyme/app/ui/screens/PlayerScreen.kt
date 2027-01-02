@@ -3121,6 +3121,7 @@ internal fun PlayerCore(
             }
             val started = ExtensionBridge.loadAllServers(
                 sid, epUrl,
+                manual = !auto,
                 onProgress = { progress ->
                 // Core calls from its IO scope:
                 // every UI write hops to main.

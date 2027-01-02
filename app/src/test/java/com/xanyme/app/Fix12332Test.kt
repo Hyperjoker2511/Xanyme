@@ -26,8 +26,8 @@ class Fix12332Test {
             .parseMasterRenditions(master)
             .map { it.height }
         assertEquals(listOf(1080, 720, 480), heights)
-        // Stated 1080+480 links + master variants
-        // merge to 1080/720/480 exactly once.
+        // Stated links and master variants are
+        // distinct choices: all show.
         val rows = planServerQualities(
             listOf(
                 ServerLinkQuality(1080, 0, true),
@@ -38,7 +38,7 @@ class Fix12332Test {
             }
         )
         assertEquals(
-            listOf(1080, 720, 480),
+            listOf(1080, 1080, 720, 480, 480),
             rows.mapNotNull { it.height }
         )
     }

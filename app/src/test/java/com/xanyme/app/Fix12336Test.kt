@@ -31,7 +31,7 @@ class Fix12336Test {
             ))
         assertEquals(
             listOf("Auto", "1080p", "1080p",
-                "720p", "720p", "420p"),
+                "1080p", "720p", "720p", "420p"),
             rows.map { it.label })
         assertEquals(
             listOf(2_000_000, 800_000),

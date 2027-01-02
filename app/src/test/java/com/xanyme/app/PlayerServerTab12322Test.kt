@@ -397,7 +397,7 @@ class PlayerServerTab12322Test {
             )
         )
         assertEquals(
-            listOf("Auto", "1080p", "720p", "480p"),
+            listOf("Auto", "1080p", "1080p", "720p", "480p"),
             master.map { it.label }
         )
         assertEquals(

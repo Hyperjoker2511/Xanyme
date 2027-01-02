@@ -444,6 +444,11 @@ object TitleMatcher {
                     when {
                         number == 1 -> Unit
                         number != null -> out += "#$number"
+                        // Bare x is a proper-title
+                        // letter; the × spelling
+                        // tokenises it away, so it
+                        // must not score either side.
+                        token == "x" -> Unit
                         token == "film" -> out += "movie"
                         token == "gaiden" ->
                             out += "spinoff"

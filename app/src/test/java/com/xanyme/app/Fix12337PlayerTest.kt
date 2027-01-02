@@ -950,7 +950,7 @@ class Fix12337PlayerTest {
             root,
             "com/xanyme/app/ui/screens/PlayerScreen.kt"
         ).readText()
-        assertTrue(screen.contains("manualOrigin = !auto"))
+        assertTrue(screen.contains("manual = !auto"))
         assertTrue(screen.contains("stampStatedSlot("))
         assertTrue(
             screen.contains("exactVideoTrackByBitrate(")

@@ -2769,8 +2769,15 @@ internal fun mergeIncomingLinks(
         }
         // Stated hoster identity (name/language/type):
         // both stated and different = two servers.
+        // Slot is separate identity above; the
+        // stated name/language/type compare here
+        // must not re-block a slot fill-in.
+        fun statedKey(h: com.xanyme.app.data.HosterIdentity) =
+            h.name.trim().lowercase() + "|" +
+                h.statedLanguage.trim().lowercase() +
+                "|" + h.statedType.trim().lowercase()
         if (old.hoster.isStated && link.hoster.isStated &&
-            old.hoster.key != link.hoster.key
+            statedKey(old.hoster) != statedKey(link.hoster)
         ) {
             return false
         }

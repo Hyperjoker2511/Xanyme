@@ -407,10 +407,10 @@ class Fix12337BridgeTest {
         // branch AFTER the placeholder branch (an
         // earlier markFailed is the stated-ERROR
         // hoster, a different road).
-        val failAt = selfTest.indexOf(
-            "pending.markFailed(", phAt
-        )
-        assertTrue(phAt >= 0 && failAt > phAt)
+        // Self-test never marks FAILED now.
+        assertTrue(phAt >= 0)
+        assertFalse(selfTest.contains(
+            "pending.markFailed("))
         assertTrue(selfTest.contains("deferredOnlyKeys +="))
         assertTrue(selfTest.contains(
             "pending.addPending(listOf(it))"
@@ -628,7 +628,7 @@ class Fix12337BridgeTest {
         // declare keeps the original row; factless
         // never labels 0p.
         assertTrue(expand.contains("480|420|360"))
-        assertTrue(expand.contains("val keepOriginal"))
+        assertTrue(expand.contains("Always keep the stated original"))
         assertTrue(expand.contains(
             "listOf(video) + rows"))
         assertTrue(expand.contains(
