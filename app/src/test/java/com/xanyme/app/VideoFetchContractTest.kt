@@ -519,7 +519,7 @@ class VideoFetchContractTest {
                 onGetVideoList = { hoster ->
                     if (hoster.hosterName == "OkCDN") {
                         okCdnCalls++
-                        if (okCdnCalls == 1) {
+                        if (okCdnCalls <= 2) {
                             error("first try fails")
                         }
                         listOf(
@@ -566,7 +566,7 @@ class VideoFetchContractTest {
                 listOf("https://cdn.example.com/okcdn.mp4"),
                 picked.videos.map { it.videoUrl }
             )
-            assertEquals(2, okCdnCalls)
+            assertEquals(3, okCdnCalls)
         }
 
     @Test

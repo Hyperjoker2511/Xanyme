@@ -120,7 +120,7 @@ class Gemini12328Test {
     }
     @Test fun budgetsShortenedManualFullJoinFree() {
         val p = StreamWalkPolicy
-        assertEquals(8_000L, p.HOSTER_LIST_MS)
+        assertEquals(5_000L, p.HOSTER_LIST_MS)
         assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
         assertEquals(8_000L, p.LATER_CANDIDATE_MS)
         assertEquals(20_000L, p.WALK_EXTENDED_MS)

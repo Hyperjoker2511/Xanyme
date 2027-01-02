@@ -53,7 +53,7 @@ object StreamWalkPolicy {
     // Past [CLEARANCE_FAST_BAIL_MS] of loading the player
     // shows one plain "Still loading…" line (Patch A
     // clean loading — no names, no verifying jargon).
-    const val HOSTER_LIST_MS = 8_000L
+    const val HOSTER_LIST_MS = 5_000L
     const val HOSTER_LIST_BACKGROUND_MS = 8_000L
     const val FIRST_CANDIDATE_MS = StreamEngine.FIRST_HOSTER_CAP_MS
     const val FIRST_CANDIDATE_BACKGROUND_MS = 10_000L
@@ -378,7 +378,7 @@ object StreamWalkPolicy {
     // under the old 120s serial burn.
     const val RESOLVE_TOTAL_MANUAL_MS = 60_000L
     const val RESOLVE_TOTAL_BACKGROUND_MS = 60_000L
-    const val TITLE_MATCH_MS = 20_000L
+    const val TITLE_MATCH_MS = 6_000L
     // Last-played direct road short budget (fresh review
     // P2): the direct road used to stack its own legs
     // (episodes 20s + videos attempt 64s) BEFORE the

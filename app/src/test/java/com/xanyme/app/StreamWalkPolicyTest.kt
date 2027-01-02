@@ -214,7 +214,7 @@ class StreamWalkPolicyTest {
         // Shortened walk (1.23.29): list 8 + first 12
         // + later 10 inside a ~35s walk; slow servers
         // cut to pending sooner, hand tap keeps full.
-        assertEquals(8_000L, p.HOSTER_LIST_MS)
+        assertEquals(5_000L, p.HOSTER_LIST_MS)
         assertEquals(9_000L, p.FIRST_CANDIDATE_MS)
         assertEquals(8_000L, p.LATER_CANDIDATE_MS)
         assertEquals(12_000L, p.WALK_MANUAL_MS)
@@ -774,11 +774,11 @@ class StreamWalkPolicyTest {
         // 12s-4s reserve; a slower source cuts to
         // pending and the hand tap keeps full room.
         assertEquals(
-            8_000L,
+            5_000L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, false)
         )
         assertEquals(
-            8_000L,
+            5_000L,
             p.extractionLegMs(p.FIRST_CANDIDATE_MS, true)
         )
         assertEquals(

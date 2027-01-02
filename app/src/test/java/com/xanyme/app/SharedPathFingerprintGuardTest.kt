@@ -60,7 +60,7 @@ class SharedPathFingerprintGuardTest {
         )
         assertHas(
             "src/main/java/com/xanyme/app/data/StreamWalkPolicy.kt",
-            "HOSTER_LIST_MS = 8_000L",
+            "HOSTER_LIST_MS = 5_000L",
             "WALK_MANUAL_MS = 12_000L",
             "DRAIN_TOTAL_MS = 60_000L",
             "REMAINING_HOSTER_MS = 18_000L",
