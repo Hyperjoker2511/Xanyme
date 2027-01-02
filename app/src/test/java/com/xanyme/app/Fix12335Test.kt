@@ -43,7 +43,7 @@ class Fix12335Test {
         assertEquals(2, p.detailsConcurrency(false, true))
         assertFalse(p.detailsFillDue(5_000, 10_000, 1_400_000))
         assertTrue(p.detailsFillDue(30_000, 10_000, 1_400_000))
-        assertTrue(p.detailsFillDue(0, 700_000, 1_400_000))
+        assertFalse(p.detailsFillDue(0, 700_000, 1_400_000)) // 1.23.37 halfway needs min buffer
     }
     @Test fun trickleAccumulatesReprepareDropFailover() {
         var st = PlaybackWatchdogState()

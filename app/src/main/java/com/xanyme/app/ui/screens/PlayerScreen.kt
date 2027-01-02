@@ -1937,6 +1937,15 @@ internal fun PlayerCore(
         mutableStateOf(false)
     }
     var firstFrameFired by remember { mutableStateOf(false) }
+    // Accumulated PLAYING ms since the first frame
+    // (review fix): the details-fill time fallback's
+    // clock. The position ticker adds its 500 ms
+    // while the player is actually playing after a
+    // rendered first frame; paused/buffering time
+    // never counts. Reset by every fresh prepare.
+    var detailsPlayingMs by remember {
+        mutableLongStateOf(0L)
+    }
     var watchdogState by remember { mutableStateOf(PlaybackWatchdogState()) }
     var autoPendingFallbacks by remember { mutableStateOf(0) }
     // Same-link sniff-retry budget is PER LINK
@@ -2865,6 +2874,22 @@ internal fun PlayerCore(
     var detailsAutoRearmTick by remember {
         mutableStateOf(0)
     }
+    // Low-buffer hysteresis hold (1.23.37): true
+    // while buffering / low buffer pauses NEW detail
+    // launches; the preset resume bar clears it, or
+    // the time fallback (20 s playing since first
+    // frame, 5 s ahead) when that bar is unreachable.
+    // Pausing never cancels the fill or its queue.
+    var detailsBufferPaused by remember {
+        mutableStateOf(false)
+    }
+    // The viewer's buffer preset, read once like the
+    // LoadControl built from it: its minBuffer is
+    // the details resume bar (Light fills at 15 s
+    // ahead, never waits for a fixed 30 s).
+    val detailsPresetMinBufferMs = remember {
+        PlaybackSettings.preset(context).minBufferMs
+    }
     // Kills a CAS-retry wait (gate P1-4) when the
     // fill is stopped/left/switched meanwhile.
     var loadAllRetryToken by remember {
@@ -3244,42 +3269,60 @@ internal fun PlayerCore(
     LaunchedEffect(
         firstFrameRendered, servingSourceId,
         servingEpisodeUrl, videos.isNotEmpty(),
-        loading, bufferedMs, positionMs, durationMs,
+        loading, buffering, detailsBufferPaused,
+        bufferedMs, positionMs, durationMs,
         // Failed-tap re-arm (gate P1-4): the tick
         // re-fires this even when first frame /
         // identity never changed.
         detailsAutoRearmTick
     ) {
         if (firstFrameRendered && !loading &&
-            !buffering && videos.isNotEmpty() &&
-            com.xanyme.app.data.StreamWalkPolicy
-                .detailsFillDue(
-                    (bufferedMs - positionMs)
-                        .coerceAtLeast(0L),
-                    positionMs, durationMs)
+            !buffering && !detailsBufferPaused &&
+            videos.isNotEmpty() &&
+            detailsFillDueLocal(
+                (bufferedMs - positionMs)
+                    .coerceAtLeast(0L),
+                positionMs, durationMs,
+                detailsPresetMinBufferMs,
+                detailsPlayingMs)
         ) {
             startLoadAllServers(auto = true)
         }
     }
-    // Buffering pauses NEW details launches
-    // (1.23.30): in-flight slots finish, playback
-    // rebuffering never competes with the fill.
+    // Buffering / low buffer pauses NEW details
+    // launches (1.23.30, hysteresis 1.23.37):
+    // in-flight slots finish, the queue survives —
+    // a rebuffer PAUSES the fill, never cancels it
+    // (cancelling threw away every queued slot and
+    // the fill restarted from zero, or never, behind
+    // a struggling stream). Resume waits for the
+    // preset bar, not the first recovered frame.
     LaunchedEffect(
-        buffering, servingSourceId,
+        buffering, bufferedMs, positionMs,
+        durationMs, servingSourceId,
         servingEpisodeUrl
     ) {
+        val paused = detailsPausedForBuffer(
+            buffering = buffering,
+            bufferedAheadMs = (bufferedMs - positionMs)
+                .coerceAtLeast(0L),
+            positionMs = positionMs,
+            durationMs = durationMs,
+            presetMinBufferMs =
+                detailsPresetMinBufferMs,
+            currentlyPaused = detailsBufferPaused,
+            playingSinceFirstFrameMs = detailsPlayingMs
+        )
+        if (paused != detailsBufferPaused) {
+            detailsBufferPaused = paused
+        }
         if (servingSourceId != 0L &&
             servingEpisodeUrl.isNotBlank()
         ) {
             ExtensionBridge.setDetailsPaused(
                 servingSourceId, servingEpisodeUrl,
-                buffering
+                paused
             )
-            // Rebuffer cancels in-flight details;
-            // they restart when buffer is healthy.
-            if (buffering && loadAllRunning) {
-                stopLoadAllAndDrain()
-            }
         }
     }
     // Source generation token (row 193): EVERY resolve road
@@ -3413,13 +3456,30 @@ internal fun PlayerCore(
             }
         )
     }
+    // Manual offset re-prepare job (1.23.37): one
+    // debounced same-link rebuild, newest pick wins.
+    var subOffsetReprepareJob by remember {
+        mutableStateOf<kotlinx.coroutines.Job?>(null)
+    }
+    // Offset the current item was actually prepared
+    // with (stamped in prepare): returning the picker
+    // to this value needs no rebuild.
+    var subOffsetAppliedMs by remember {
+        mutableStateOf(subDelayMs)
+    }
     // Donor reload (1.23.27): when the playing link
     // or its subtitle donor changes and timing is
     // remembered, load THAT donor's stored offset
     // (series fallback inside subtitleOffsetMs) —
     // one donor's fix never shifts another's cues.
     // Remember off = the session value stands; a
-    // server switch never silently resets it.
+    // server switch never silently resets it. The
+    // applied stamp moves with the loaded value
+    // (review fix): the parser factory reads the
+    // live offset, so cues parsed from here ride
+    // the donor value, and a stale stamp made the
+    // manual re-prepare decision compare against
+    // the previous donor's offset.
     val subOffsetDonorLabel =
         videos.getOrNull(currentIndex)
             ?.borrowedSubtitlesFrom ?: ""
@@ -3435,6 +3495,7 @@ internal fun PlayerCore(
             subDelayMs = PlayerPrefs.subtitleOffsetMs(
                 prefs, mediaId, subOffsetDonorLabel
             )
+            subOffsetAppliedMs = subDelayMs
         }
     }
     // Earlier-than-voice primary subtitles
@@ -5583,6 +5644,7 @@ internal fun PlayerCore(
         // a frozen frame. STATE_READY clears it.
         preparedMimeOverride = mimeOverride
         preparedLinkUrl = link.url
+        subOffsetAppliedMs = subDelayMs
         buffering = true
         // Carried place truth (1.22.42): every prepare
         // records where this stream is meant to start.
@@ -5610,25 +5672,17 @@ internal fun PlayerCore(
         // burned-in text, whatever borrowing attached
         // before the memory was read.
         // Classification never drops provided files:
-        // borrowed files come off a hard server only
-        // when it provided no subtitle files of its
-        // own; own files always stay selectable.
+        // own files always stay selectable. Exact
+        // borrowed-file identity (1.23.37, review
+        // fix): only the stamped borrowedSubtitleUrls
+        // come off — a legacy unstamped link keeps its
+        // files, because borrowedFrom alone cannot
+        // prove which of them are the donor's and
+        // stripping all could drop its own.
         val playLink = if (
-            link.borrowedSubtitlesFrom.isNotBlank() &&
-            effectiveTypeForLink(link) == "hard" &&
-            link.subtitleUrls.all {
-                it.second in link.borrowedSubtitleHeaders.keys ||
-                    link.borrowedSubtitleHeaders.isEmpty()
-            } && link.subtitleUrls.isNotEmpty() &&
-            link.borrowedSubtitleHeaders.isNotEmpty()
+            effectiveTypeForLink(link) == "hard"
         ) {
-            link.copy(
-                subtitleUrls = link.subtitleUrls.filter {
-                    it.second !in link.borrowedSubtitleHeaders.keys
-                },
-                borrowedSubtitlesFrom = "",
-                borrowedSubtitleHeaders = emptyMap()
-            )
+            hardStripBorrowedSubtitles(link)
         } else {
             link
         }
@@ -5645,13 +5699,15 @@ internal fun PlayerCore(
         // SubtitleHeaderRoutingFactory; segments,
         // variants, separate audio and embedded
         // renditions all ride the stream factory.
-        val borrowedSubtitleUrls = if (
-            playLink.borrowedSubtitleHeaders.isEmpty()
-        ) {
-            emptySet()
-        } else {
-            playLink.subtitleUrls.map { it.second }.toSet()
-        }
+        // Donor-header routing covers exactly the
+        // stamped borrowed files still present
+        // (1.23.37, review fix), never this server's
+        // own files beside them: a stamped set
+        // disjoint from the current files routes
+        // nothing, and a legacy unstamped set routes
+        // nothing — no all-files donor routing.
+        val borrowedSubtitleUrls =
+            borrowedSubtitleRouteUrls(playLink)
         // Streams ride the shared OkHttp client (1.1.4) — the same
         // client the sources resolve with, including its
         // DNS-over-HTTPS resolver — instead of a separate HTTP stack
@@ -5703,46 +5759,68 @@ internal fun PlayerCore(
             } else {
                 emptySet()
             }
+            // Subtitle-road headers when routing is
+            // active (donor identity for borrowed
+            // files, clean set for proved-clean own
+            // files); empty = subtitles ride the
+            // stream factory. Named once so the
+            // routing factory and the cache identity
+            // below hash the same set.
+            val subtitleRouteHeaders = when {
+                borrowedSubtitleUrls.isNotEmpty() ->
+                    sanitiseStreamHeaders(
+                        subtitleHeadersFor(playLink)
+                    )
+                linkCleanSubs.isNotEmpty() ->
+                    sanitiseStreamHeaders(
+                        cleanSubtitleHeadersFor(
+                            streamHeadersFor(playLink)
+                        )
+                    )
+                else -> emptyMap()
+            }
+            val subtitleRouteUrls = when {
+                borrowedSubtitleUrls.isNotEmpty() ->
+                    borrowedSubtitleUrls
+                else -> linkCleanSubs
+            }
             val httpFactory: androidx.media3.datasource
                 .DataSource.Factory =
-                when {
-                    borrowedSubtitleUrls.isNotEmpty() -> SubtitleHeaderRoutingFactory(
+                if (subtitleRouteUrls.isNotEmpty()) {
+                    SubtitleHeaderRoutingFactory(
                         streamFactory = streamHttpFactory,
                         subtitleFactory =
                             OkHttpDataSource.Factory(sharedClient)
                                 .setDefaultRequestProperties(
-                                    sanitiseStreamHeaders(
-                                        subtitleHeadersFor(playLink)
-                                    ) +
+                                    subtitleRouteHeaders +
                                         ("X-Xanyme-App-Road" to "1")
                                 ),
-                        subtitleUrls = borrowedSubtitleUrls
+                        subtitleUrls = subtitleRouteUrls
                     )
-                    linkCleanSubs.isNotEmpty() -> SubtitleHeaderRoutingFactory(
-                        streamFactory = streamHttpFactory,
-                        subtitleFactory =
-                            OkHttpDataSource.Factory(sharedClient)
-                                .setDefaultRequestProperties(
-                                    sanitiseStreamHeaders(
-                                        cleanSubtitleHeadersFor(
-                                            streamHeadersFor(playLink)
-                                        )
-                                    ) +
-                                        ("X-Xanyme-App-Road" to "1")
-                                ),
-                        subtitleUrls = linkCleanSubs
-                    )
-                    else -> streamHttpFactory
+                } else {
+                    streamHttpFactory
                 }
             // Playback cache (1.15.0, C-B8): the factory above is
             // wrapped at the DataSource.Factory level in a
             // CacheDataSource over the shared SimpleCache, so the
             // link's per-source headers/cookies ride the upstream
             // factory untouched and only the bytes are cached.
+            // The hashed header identity combines the
+            // stream base set with the subtitle/donor
+            // set (review fix): the same subtitle URL
+            // fetched under a donor identity must never
+            // serve another identity's cached bytes.
             DefaultMediaSourceFactory(context)
                 .setSubtitleParserFactory(OffsetSubtitleParserFactory { subDelayMs })
                 .setDataSourceFactory(
-                    PlaybackCache.factory(context, DefaultDataSource.Factory(context, httpFactory))
+                    PlaybackCache.factory(
+                        context,
+                        DefaultDataSource.Factory(context, httpFactory),
+                        playbackCacheHeaderIdentity(
+                            baseStreamHeaders,
+                            subtitleRouteHeaders
+                        )
+                    )
                 )
         }
         // The item is built by buildVideoMediaItem: explicit MIME
@@ -5954,7 +6032,10 @@ internal fun PlayerCore(
         firstFramePrepareAtMs =
             android.os.SystemClock.elapsedRealtime()
         firstFrameWaitedMs = 0L
-        if (!reattachSubtitles) firstFrameRendered = false
+        if (!reattachSubtitles) {
+            firstFrameRendered = false
+            detailsPlayingMs = 0L
+        }
         firstFrameFired = false
         bufferingAccumMs = 0L
         bufferingSinceMs = 0L
@@ -6699,20 +6780,43 @@ internal fun PlayerCore(
             .ifBlank { link.hoster.key }
         if (slotId.isBlank()) return false
         val height = videoLinkResolution(link)
-        val kept = ExtensionBridge.pendingVariants(
-            servingSourceId, servingEpisodeUrl, slotId
-        ).any { variant ->
-            !variant.video.initialized &&
-                ((height != null && height > 0 &&
-                    (variant.video.resolution == height ||
-                        variant.video.videoTitle.contains(
-                            "${height}p",
-                            ignoreCase = true
-                        ))) ||
-                    variant.video.videoTitle.equals(
-                        link.quality, ignoreCase = true
-                    ))
+        val keptVariants = ExtensionBridge
+            .pendingVariants(
+                servingSourceId, servingEpisodeUrl,
+                slotId
+            )
+        val matchingVariants = keptVariants.filter {
+            variant ->
+            (height != null && height > 0 &&
+                (variant.video.resolution == height ||
+                    variant.video.videoTitle.contains(
+                        "${height}p",
+                        ignoreCase = true
+                    ))) ||
+                variant.video.videoTitle.equals(
+                    link.quality, ignoreCase = true
+                )
         }
+        // Fresh-resolve gate (review fix): an
+        // initialized signed or placeholder variant /
+        // link enters the bridge's fresh resolve too
+        // — initialized alone no longer sends an aged
+        // signed address or a placeholder straight to
+        // prepare. The kept-placeholder mirror
+        // (1.23.37) stands inside the decision: an
+        // uninitialized link with any kept variant
+        // enters even on a height/title mismatch.
+        // No kept variants at all = nothing to
+        // resolve against, the stated link plays
+        // as-is, fast as before.
+        val kept = keptQualityResolveDue(
+            linkInitialized = link.initialized,
+            linkUrl = link.url,
+            matchingVariants = matchingVariants.map {
+                it.video.initialized to it.video.videoUrl
+            },
+            hasAnyKeptVariant = keptVariants.isNotEmpty()
+        )
         if (!kept) return false
         stopLoadAllAndDrain()
         watchdogState = watchdogState.onResolveStart(
@@ -6722,6 +6826,16 @@ internal fun PlayerCore(
             ?: link.quality
         pickOutcome = "Loading $label\u2026"
         val pickedType = effectiveTypeForLink(link)
+        // Generation guard (review fix): share the
+        // stated-variant token, so a newer variant
+        // tap (either door) or a direct quality pick
+        // supersedes this resolve, and the source
+        // generation drops it across a source
+        // switch — a superseded resolve never
+        // prepares over the newer pick, clobbers its
+        // outcome, or re-arms/holds the fill.
+        val generation = ++statedVariantGeneration
+        val sourceGen = sourceGeneration
         scope.launch {
             var played = false
             var rateLimited = false
@@ -6732,6 +6846,12 @@ internal fun PlayerCore(
                         servingEpisodeUrl,
                         slotId, height, link.quality
                     )
+                if (generation !=
+                    statedVariantGeneration ||
+                    sourceGen != sourceGeneration
+                ) {
+                    return@launch
+                }
                 val resolvedLink = resolved?.toLink(
                     null, hoster = link.hoster
                 )
@@ -6776,18 +6896,29 @@ internal fun PlayerCore(
                 }
                 rateLimited = com.xanyme.app.data
                     .SourceRateGate.isRateLimited(t)
-                pickOutcome = tapFailureOutcome(
-                    label,
-                    if (rateLimited) {
-                        "429"
-                    } else {
-                        t.plainUserReason()
-                    }
-                )
+                if (generation ==
+                    statedVariantGeneration &&
+                    sourceGen == sourceGeneration
+                ) {
+                    pickOutcome = tapFailureOutcome(
+                        label,
+                        if (rateLimited) {
+                            "429"
+                        } else {
+                            t.plainUserReason()
+                        }
+                    )
+                }
             } finally {
                 // Failure re-arms the fill this tap
                 // cancelled (gate P1-4); 429 holds.
-                if (!played) {
+                // A superseded resolve does neither —
+                // the newer pick owns the fill state.
+                if (!played &&
+                    generation ==
+                    statedVariantGeneration &&
+                    sourceGen == sourceGeneration
+                ) {
                     if (rateLimited) {
                         detailsStoppedKey =
                             "$servingSourceId|" +
@@ -7756,6 +7887,12 @@ internal fun PlayerCore(
                 val playingAfter = updated.getOrNull(currentIndex) ?: return@launch
                 subDelayMs = PlayerPrefs.subtitleOffsetMs(
                     prefs, mediaId, playingAfter.borrowedSubtitlesFrom)
+                // Stamp with the donor value (review
+                // fix), same as the donor reload: the
+                // re-attach prepare stamps it again,
+                // but a re-attach that stands down
+                // must not leave the old stamp behind.
+                subOffsetAppliedMs = subDelayMs
                 subtitleReattachKey = playingAfter.url + "|" + subtitleSignature(playingAfter)
                 noSubNoteLinkKey = "$mediaId:$episodeNumber"
             } finally { donorPickBusySlot = null }
@@ -9380,15 +9517,22 @@ internal fun PlayerCore(
             episodeLabel
         }
         val externalLink = if (subPref == "off" ||
-            subtitleIntentOff() ||
-            (link.borrowedSubtitlesFrom.isNotBlank() &&
-                effectiveTypeForLink(link) == "hard")
+            subtitleIntentOff()
         ) {
             link.copy(
                 subtitleUrls = emptyList(),
                 borrowedSubtitlesFrom = "",
-                borrowedSubtitleHeaders = emptyMap()
+                borrowedSubtitleHeaders = emptyMap(),
+                borrowedSubtitleUrls = emptyList()
             )
+        } else if (
+            effectiveTypeForLink(link) == "hard"
+        ) {
+            // Exact stamped only (review fix): the
+            // hard server's own files still ride to
+            // the other player; a legacy unstamped
+            // set is not stripped whole.
+            hardStripBorrowedSubtitles(link)
         } else {
             link
         }
@@ -11670,6 +11814,14 @@ internal fun PlayerCore(
             ) {
                 carriedPlaceMs = livePos
             }
+            // Details-fill time fallback clock: only
+            // actual playing after a rendered first
+            // frame counts toward its 20 s.
+            if (firstFrameRendered &&
+                exoPlayer.isPlaying
+            ) {
+                detailsPlayingMs += 500L
+            }
             // Paused display is the LIVE place (P0):
             // the carried place shows only while the
             // stream is still buffering toward it —
@@ -12060,6 +12212,12 @@ internal fun PlayerCore(
                     )
                     .build()
         } else {
+            // No bridge async track-recovery trigger
+            // exists to call here (1.23.37 check:
+            // recoverMissingTracks is private to the
+            // extraction road) — say it plainly and
+            // leave the server choice to the viewer,
+            // never a silent server swap.
             playerNote = "No audio track on this server"
         }
     }
@@ -16231,6 +16389,10 @@ internal fun PlayerCore(
                                 // on this tap only;
                                 // outcome row reports.
                             } else {
+                            // Direct pick supersedes any
+                            // variant resolve still in
+                            // flight (generation guard).
+                            statedVariantGeneration++
                             val pickLabel = listOf(
                                 videoLinkServerName(link),
                                 videoLinkResolution(link)
@@ -16624,7 +16786,103 @@ internal fun PlayerCore(
                     onSubDelay = { picked ->
                         val clamped = PlayerPrefs
                             .clampSubtitleOffsetMs(picked)
+                        val previousOffsetMs =
+                            subOffsetAppliedMs
                         subDelayMs = clamped
+                        // Manual offset re-prepare
+                        // (1.23.37): cues already parsed
+                        // keep the old shift, so rebuild
+                        // the SAME link at the same place
+                        // once the taps settle (debounced,
+                        // newest wins). Unchanged value,
+                        // a link no longer current, or no
+                        // text at all: no re-prepare. A
+                        // signed-looking link never
+                        // re-prepares (review fix): the
+                        // rebuild would re-fetch a
+                        // possibly single-use address —
+                        // the note below says timing
+                        // applies as new cues parse.
+                        // Earlier-road file cues already
+                        // re-lookup live, but the rebuild
+                        // also re-shifts embedded text.
+                        val offsetLink = currentLink
+                        val offsetLinkUrl =
+                            offsetLink?.url ?: ""
+                        val offsetHasText =
+                            offsetLink != null &&
+                                firstFrameRendered &&
+                                !externalParked &&
+                                subPref != "off" &&
+                                !subtitleIntentOff() &&
+                                (offsetLink.subtitleUrls
+                                    .isNotEmpty() ||
+                                    tracks?.groups?.any {
+                                        it.type ==
+                                            C.TRACK_TYPE_TEXT
+                                    } == true)
+                        subOffsetReprepareJob?.cancel()
+                        if (offsetLink != null &&
+                            subOffsetReprepareDue(
+                                previousOffsetMs, clamped,
+                                offsetLinkUrl,
+                                offsetLinkUrl,
+                                offsetHasText
+                            )
+                        ) {
+                            subOffsetReprepareJob =
+                                scope.launch {
+                                    delay(600L)
+                                    val stillCurrent =
+                                        videos.getOrNull(
+                                            currentIndex
+                                        )
+                                    if (subDelayMs ==
+                                        clamped &&
+                                        subOffsetAppliedMs !=
+                                        clamped &&
+                                        subOffsetReprepareDue(
+                                            previousOffsetMs,
+                                            clamped,
+                                            offsetLinkUrl,
+                                            stillCurrent?.url
+                                                ?: "",
+                                            offsetHasText
+                                        )
+                                    ) {
+                                        prepare(
+                                            stillCurrent!!,
+                                            exoPlayer
+                                                .currentPosition
+                                                .coerceAtLeast(
+                                                    0L
+                                                ),
+                                            exoPlayer
+                                                .playWhenReady,
+                                            reattachSubtitles =
+                                                true
+                                        )
+                                    }
+                                }
+                        }
+                        if (offsetHasText &&
+                            PlayerPrefs
+                                .clampSubtitleOffsetMs(
+                                    previousOffsetMs
+                                ) != clamped &&
+                            com.xanyme.app.data
+                                .StreamWalkPolicy
+                                .looksSignedUrl(
+                                    offsetLinkUrl
+                                )
+                        ) {
+                            playerNote = "Subtitle " +
+                                "timing saved — this " +
+                                "server's link can't " +
+                                "be reopened safely, " +
+                                "so it applies as new " +
+                                "subtitles load"
+                        }
                         // Earlier with no selected
                         // subtitle file cannot shift
                         // embedded cues: say so plainly

@@ -169,6 +169,98 @@ private fun JsonObject.s(key: String): String =
             ?.asString.orEmpty()
     }.getOrDefault("")
 
+/** Provider-stated video headers, as a map (pure).
+ *
+ *  Only Host is stripped — the HTTP stack owns it
+ *  per request, and a stated Host for the embed
+ *  page breaks the CDN request. Cookie is KEPT:
+ *  a provider that states a Cookie states the
+ *  credential its stream needs, and dropping it
+ *  (the old road) handed the player a link that
+ *  403s exactly where the provider said it would
+ *  work. Repeated Cookie entries merge into one
+ *  "; "-joined value, and a cookie NAME stated
+ *  again takes its LAST value only — keeping both
+ *  "a=1; a=2" hands the server whichever it reads
+ *  first, which is the stale one the provider
+ *  replaced. Other case-variant duplicates fold
+ *  to the last value.
+ *
+ *  Cookie-ONLY stated headers gain the fallback
+ *  Referer / User-Agent here, in Seanime: a
+ *  non-empty stated set suppresses the bridge's
+ *  source-headers fallback (stated headers ride
+ *  exactly), so without this the stream would go
+ *  out with a cookie and no Referer/UA at all —
+ *  the bare shape referer-strict CDNs refuse.
+ *  Any other stated set rides exactly as stated,
+ *  and an empty set stays empty so the bridge
+ *  fallback still applies. */
+internal fun seanimeVideoHeaderMap(
+    stated: List<Pair<String, String>>,
+    fallbackReferer: String?,
+    fallbackUserAgent: String?
+): Map<String, String> {
+    val out = LinkedHashMap<String, String>()
+    val keyByLower = HashMap<String, String>()
+    for ((rawName, rawValue) in stated) {
+        val name = rawName.trim()
+        val value = rawValue.trim()
+        if (name.isBlank() || value.isBlank()) continue
+        val lower = name.lowercase()
+        if (lower == "host") continue
+        val existingKey = keyByLower[lower]
+        when {
+            lower == "cookie" -> {
+                // Merge by cookie name, last value
+                // wins (within one stated value too).
+                // Names are case-sensitive, as
+                // cookies are; a bare pair with no
+                // "=" keys on itself. First-stated
+                // name order stands.
+                val key = existingKey ?: name.also {
+                    keyByLower[lower] = it
+                }
+                val byName = LinkedHashMap<String, String>()
+                val statedPairs = listOfNotNull(
+                    out[key], value
+                ).flatMap { it.split(';') }
+                for (pair in statedPairs) {
+                    val trimmed = pair.trim()
+                    if (trimmed.isEmpty()) continue
+                    val cookieName = trimmed
+                        .substringBefore('=').trim()
+                    if (cookieName.isEmpty()) continue
+                    byName[cookieName] = trimmed
+                }
+                if (byName.isEmpty()) {
+                    out.remove(key)
+                    keyByLower.remove(lower)
+                } else {
+                    out[key] = byName.values
+                        .joinToString("; ")
+                }
+            }
+            existingKey == null -> {
+                keyByLower[lower] = name
+                out[name] = value
+            }
+            else -> out[existingKey] = value
+        }
+    }
+    val cookieOnly = out.isNotEmpty() &&
+        out.keys.all { it.equals("cookie", true) }
+    if (cookieOnly) {
+        fallbackReferer?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { out["Referer"] = it }
+        fallbackUserAgent?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { out["User-Agent"] = it }
+    }
+    return out
+}
+
 class SeanimeSource(
     private val context: Context,
     val manifest: SeanimeManifest,
@@ -1223,22 +1315,34 @@ class SeanimeSource(
             ?: throw SeanimeProviderException(
                 "Server $server returned no playable video"
             )
-        val headers = Headers.Builder().apply {
-            val headerObj = runCatching {
-                obj.getAsJsonObject("headers")
-            }.getOrNull()
-            if (headerObj != null) {
-                for ((key, v) in headerObj.entrySet()) {
-                    val valueText = v.takeIf {
-                        it.isJsonPrimitive
-                    }?.asString ?: continue
-                    if (key.equals("host", true) ||
-                        key.equals("cookie", true)
-                    ) {
-                        continue
-                    }
-                    runCatching { add(key, valueText) }
-                }
+        // Stated headers ride exactly (Cookie kept,
+        // Host stripped); a cookie-only set gains
+        // the fallback Referer/UA in
+        // [seanimeVideoHeaderMap] — see its note.
+        val statedHeaders = runCatching {
+            obj.getAsJsonObject("headers")
+        }.getOrNull()?.entrySet()?.mapNotNull { (key, v) ->
+            v.takeIf { it.isJsonPrimitive }?.asString
+                ?.let { key to it }
+        }.orEmpty()
+        val fallbackReferer = listOf(
+            baseUrl, ref.s("url")
+        ).firstNotNullOfOrNull { candidate ->
+            Regex(
+                """^(https?://[^/]+)""",
+                RegexOption.IGNORE_CASE
+            ).find(candidate.trim())
+                ?.groupValues?.get(1)?.plus("/")
+        }
+        val videoHeaders = Headers.Builder().apply {
+            for ((key, valueText) in seanimeVideoHeaderMap(
+                statedHeaders,
+                fallbackReferer = fallbackReferer,
+                fallbackUserAgent = runCatching {
+                    headers["User-Agent"]
+                }.getOrNull()
+            )) {
+                runCatching { add(key, valueText) }
             }
         }.build()
         val subOrDub = ref.s("subOrDub")
@@ -1309,8 +1413,17 @@ class SeanimeSource(
                 resolution = seanimeResolutionOf(
                     quality + " " + label
                 ),
-                headers = headers,
-                subtitleTracks = subs
+                headers = videoHeaders,
+                subtitleTracks = subs,
+                // The provider already finished this
+                // video: its link, headers and tracks
+                // are final. Uninitialized, the bridge
+                // sent it through resolveVideo — an
+                // AnimeHttpSource road this source
+                // never implemented for provider links
+                // — burning a resolve share and risking
+                // a working link on every server.
+                initialized = true
             )
         }
         if (videos.isEmpty()) {

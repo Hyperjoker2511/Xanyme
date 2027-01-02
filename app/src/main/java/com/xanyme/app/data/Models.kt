@@ -334,7 +334,25 @@ data class VideoLink(
     // pending-server drain (late arrival), not the
     // opening resolve — Diagnostics names it honestly
     // at first frame. Hand picks are not drain.
-    val fromDrain: Boolean = false
+    val fromDrain: Boolean = false,
+    // Exact subtitle-file addresses that were BORROWED
+    // (1.23.37): borrowedSubtitleHeaders keys are header
+    // NAMES, never file addresses, so they cannot tell
+    // borrowed files from this server's own. Both borrow
+    // roads stamp this set; prepare strips exactly these
+    // files off a remembered-hard server and routes
+    // exactly these through the donor headers, while own
+    // files always stay. Empty = nothing borrowed (or a
+    // legacy link built before the stamp existed).
+    val borrowedSubtitleUrls: List<String> = emptyList(),
+    // Mirror of the stated Video.initialized (1.23.37):
+    // false = the extension never finished this variant
+    // (a kept placeholder whose tap must resolve it
+    // first when the bridge still holds it pending);
+    // a stated address alone does not prove it final.
+    // Links built without a stated Video (local files,
+    // hand-built rows) are final, hence default true.
+    val initialized: Boolean = true
 )
 
 /**

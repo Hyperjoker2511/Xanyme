@@ -95,13 +95,26 @@ object TitleMatcher {
         return hit.outcome
     }
 
+    /** The one cache key shape (v2): media + source
+     *  only, never a title — a title in the key would
+     *  let a poisoned entry hide beside the good one
+     *  instead of being revalidated/evicted in place. */
+    private fun cacheKey(mediaId: Int, sourceId: Long): String =
+        "v2:$mediaId:$sourceId"
+
     /** Test/seed seam: is a Found answer cached for this
      *  pair right now (refreshing it, as [cached] does)? */
     internal fun hasCachedFound(mediaId: Int, sourceId: Long): Boolean =
-        cached("$mediaId:$sourceId") is Outcome.Found
+        cached(cacheKey(mediaId, sourceId)) is Outcome.Found
 
     private fun store(key: String, outcome: Outcome): Outcome {
-        if (outcome !is Outcome.Errored) {
+        // An empty-episode Found is never stored: it
+        // would serve as a match with nothing to play
+        // and block the fresh search that could heal.
+        if (outcome !is Outcome.Errored &&
+            !(outcome is Outcome.Found &&
+                outcome.episodes.isEmpty())
+        ) {
             val now = System.currentTimeMillis()
             cache[key] = CacheEntry(now, now, outcome)
         }
@@ -158,45 +171,362 @@ object TitleMatcher {
             .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
             .split(" ").map { it.trim() }
             .filter { it.isNotBlank() && it !in stopTokens }
+    /** Raw ordered tokens (stop words kept): the
+     *  discriminator reads below need adjacency
+     *  ("spin off", "season 2") that [titleTokens]
+     *  deliberately drops. */
+    private fun rawTokens(title: String): List<String> =
+        title.lowercase()
+            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+            .split(" ").map { it.trim() }
+            .filter { it.isNotBlank() }
+
+    /** Roman-numeral discriminators (II = season 2,
+     *  III, IV …). Bare "i" is read only as a final
+     *  token ("Show I"), never the pronoun opening a
+     *  title. Bare "x" is NOT here: it is a letter in
+     *  proper titles far more often than a 10th entry
+     *  ("Spy x Family", "Hunter x Hunter" — the × of
+     *  the AniList spelling tokenises away entirely,
+     *  so reading the source's "x" as 10 vetoed the
+     *  right show). "x" reads as roman 10 only in
+     *  explicit season/part/cour context ("Season X",
+     *  "X Season") — see [tokenNumber]. */
+    private val romanValues = mapOf(
+        "ii" to 2, "iii" to 3, "iv" to 4, "v" to 5,
+        "vi" to 6, "vii" to 7, "viii" to 8, "ix" to 9,
+        "xi" to 11, "xii" to 12
+    )
+
+    /** Number-word discriminators ("Seven Deadly
+     *  Sins" = "7 Deadly Sins"). "one" is omitted:
+     *  1 is the implicit base entry (below). */
+    private val numberWords = mapOf(
+        "zero" to 0, "two" to 2, "three" to 3,
+        "four" to 4, "five" to 5, "six" to 6,
+        "seven" to 7, "eight" to 8, "nine" to 9,
+        "ten" to 10, "eleven" to 11, "twelve" to 12
+    )
+
+    /** The numeric value one raw token states, or
+     *  null: a plain integer, an ordinal ("2nd"), a
+     *  glued season/part ("s2", "part2"), a roman
+     *  numeral, or a number word. Years are NOT
+     *  numeric discriminators — they are their own
+     *  set ([yearSet]), so "Show 2024" can never
+     *  read as a 2024th season. */
+    private fun tokenNumber(
+        token: String, isLast: Boolean,
+        romanXAllowed: Boolean = false
+    ): Int? {
+        if (token == "x") {
+            return if (romanXAllowed) 10 else null
+        }
+        if (Regex("""(19|20)\d{2}""").matches(token)) {
+            return null
+        }
+        token.toIntOrNull()?.let { return it }
+        Regex("""(\d+)(?:st|nd|rd|th)""")
+            .matchEntire(token)?.groupValues?.get(1)
+            ?.toIntOrNull()?.let { return it }
+        Regex("""(?:s|season|part|cour)(\d+)""")
+            .matchEntire(token)?.groupValues?.get(1)
+            ?.toIntOrNull()?.let { return it }
+        if (token == "i" && isLast) return 1
+        return romanValues[token] ?: numberWords[token]
+    }
+
+    /** Every numeric discriminator a title states,
+     *  dimension-tagged: ("season", 2), ("part", 2),
+     *  ("cour", 2), or ("bare", 86) for a number
+     *  with no dimension word. Compared in BOTH
+     *  directions ([discriminatorsMatch]): "Show"
+     *  vs "Show 2" and "Show 2" vs "Show" are the
+     *  same mismatch, and "Show II" vs "Show 3"
+     *  likewise. A bare number may stand for a
+     *  dimensioned one ("Show 2" = "Show Season 2"
+     *  = "Show II"), but dimensions never cross:
+     *  "Show Part 2" is not "Show Season 2", and an
+     *  extra stated discriminator ("Show 2 Part 2"
+     *  vs "Show 2") vetoes. 1 is dropped — the first
+     *  entry is the implicit base, so "Show Season
+     *  1" is still "Show", while any stated 2+ (or
+     *  0) must be accounted for on both sides. */
+    private fun discriminatorItems(
+        title: String
+    ): List<Pair<String, Int>> {
+        val tokens = rawTokens(title)
+        val out = mutableListOf<Pair<String, Int>>()
+        var index = 0
+        while (index < tokens.size) {
+            val token = tokens[index]
+            val next = tokens.getOrNull(index + 1)
+            val glued = Regex(
+                """(s|season|part|cour)(\d+)"""
+            ).matchEntire(token)
+            when {
+                token in setOf("season", "part", "cour") &&
+                    next != null &&
+                    tokenNumber(
+                        next, index + 1 == tokens.lastIndex,
+                        romanXAllowed = true
+                    ) != null -> {
+                    out += token to tokenNumber(
+                        next, index + 1 == tokens.lastIndex,
+                        romanXAllowed = true
+                    )!!
+                    index += 2
+                }
+                next in setOf("season", "part", "cour") &&
+                    tokenNumber(
+                        token, false, romanXAllowed = true
+                    ) != null -> {
+                    out += next!! to tokenNumber(
+                        token, false, romanXAllowed = true
+                    )!!
+                    index += 2
+                }
+                glued != null -> {
+                    val tag = if (glued.groupValues[1] == "s") {
+                        "season"
+                    } else {
+                        glued.groupValues[1]
+                    }
+                    glued.groupValues[2].toIntOrNull()
+                        ?.let { out += tag to it }
+                    index++
+                }
+                else -> {
+                    tokenNumber(
+                        token, index == tokens.lastIndex
+                    )?.let { out += "bare" to it }
+                    index++
+                }
+            }
+        }
+        return out.filter { it.second != 1 }
+    }
+
+    /** Two discriminator lists state the same work:
+     *  same count, and a one-to-one matching where
+     *  values are equal and tags agree or either
+     *  side is bare. Pure. */
+    private fun discriminatorsMatch(
+        a: List<Pair<String, Int>>,
+        b: List<Pair<String, Int>>
+    ): Boolean {
+        if (a.size != b.size) return false
+        fun matches(
+            x: Pair<String, Int>, y: Pair<String, Int>
+        ): Boolean = x.second == y.second &&
+            (x.first == y.first ||
+                x.first == "bare" || y.first == "bare")
+        fun assign(
+            from: List<Pair<String, Int>>,
+            to: List<Pair<String, Int>>
+        ): Boolean {
+            if (from.isEmpty()) return true
+            val head = from.first()
+            return to.indices.any { i ->
+                matches(head, to[i]) && assign(
+                    from.drop(1),
+                    to.filterIndexed { j, _ -> j != i }
+                )
+            }
+        }
+        return assign(a, b)
+    }
+
+    /** Every year a title states, as a set compared
+     *  in both directions: a remake year stated on
+     *  only one side is a different work, exactly as
+     *  two different stated years are. */
+    private fun yearSet(title: String): Set<Int> =
+        rawTokens(title)
+            .filter { Regex("""(19|20)\d{2}""").matches(it) }
+            .mapNotNull { it.toIntOrNull() }.toSet()
+
+    /** Format markers a title states, canonicalised
+     *  (film = movie, gaiden = spinoff, "spin off"
+     *  = spinoff, specials = special), as a set
+     *  compared in BOTH directions: a plain TV
+     *  result for a Movie/OVA/spinoff AniList entry
+     *  is the wrong work just as a Movie result for
+     *  a plain entry is, and Movie vs OVA differ.
+     *
+     *  "special" is the exception: it is a proper-
+     *  title word as often as a format ("Special A",
+     *  "My Special Show"), and counting every
+     *  occurrence vetoed the right show whenever one
+     *  side spelled the name without it. It counts
+     *  as a format marker only in trailing/format
+     *  context: last token ("Show Special",
+     *  "Show: Specials"), before episode(s)
+     *  ("Show Special Episode"), after "tv"
+     *  ("TV Special …"), or before a closing number
+     *  ("Show Special 1"). */
+    private fun markerSet(title: String): Set<String> {
+        val tokens = rawTokens(title)
+        val out = mutableSetOf<String>()
+        for ((index, token) in tokens.withIndex()) {
+            when (token) {
+                "movie", "film" -> out += "movie"
+                "ova", "ovas" -> out += "ova"
+                "spinoff", "gaiden" -> out += "spinoff"
+                "special", "specials" -> {
+                    val next = tokens.getOrNull(index + 1)
+                    val formatContext =
+                        index == tokens.lastIndex ||
+                            next in setOf(
+                                "episode", "episodes"
+                            ) ||
+                            tokens.getOrNull(index - 1) ==
+                                "tv" ||
+                            (next != null &&
+                                index + 1 ==
+                                    tokens.lastIndex &&
+                                next.all { it.isDigit() })
+                    if (formatContext) out += "special"
+                }
+                "spin" -> if (
+                    tokens.getOrNull(index + 1) == "off"
+                ) {
+                    out += "spinoff"
+                }
+            }
+        }
+        return out
+    }
+
+    /** Scoring tokens with discriminators
+     *  canonicalised, so equal discriminators in
+     *  different spellings still score as identity
+     *  ("Show II" = "Show 2nd Season", "Show Film"
+     *  = "Show Movie", "Seven …" = "7 …"). The
+     *  implicit base 1 drops out ("Naruto Season 1"
+     *  scores as "Naruto"); a year keeps its own
+     *  shape ("#y2024", never "#2024"). */
+    private fun scoringTokens(title: String): Set<String> {
+        // Raw tokens, stop words skipped in place:
+        // adjacency decides whether "x" is roman 10
+        // ("Season X" / "X Season") or a proper-title
+        // letter ("Spy x Family" scores the letter,
+        // so it still identities against the "×"
+        // spelling, whose x tokenises away).
+        val tokens = rawTokens(title)
+        val lastScoringIndex = tokens.indices
+            .lastOrNull { tokens[it] !in stopTokens }
+        val out = mutableSetOf<String>()
+        for ((index, token) in tokens.withIndex()) {
+            if (token in stopTokens) continue
+            val isLast = index == lastScoringIndex
+            when {
+                token == "spin" &&
+                    tokens.getOrNull(index + 1) == "off" ->
+                    out += "spinoff"
+                token == "off" &&
+                    tokens.getOrNull(index - 1) == "spin" ->
+                    Unit
+                Regex("""(19|20)\d{2}""").matches(token) ->
+                    out += "#y$token"
+                else -> {
+                    val seasonContext =
+                        tokens.getOrNull(index - 1) in
+                            setOf("season", "part", "cour") ||
+                            tokens.getOrNull(index + 1) in
+                                setOf(
+                                    "season", "part", "cour"
+                                )
+                    val number = tokenNumber(
+                        token, isLast,
+                        romanXAllowed = seasonContext
+                    )
+                    when {
+                        number == 1 -> Unit
+                        number != null -> out += "#$number"
+                        token == "film" -> out += "movie"
+                        token == "gaiden" ->
+                            out += "spinoff"
+                        token == "ovas" -> out += "ova"
+                        token == "specials" ->
+                            out += "special"
+                        else -> out += token
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** A stated season/part number: "season 2",
+     *  "season II", "2nd season", "s2", "part 2".
+     *  Word-bounded — the old unbounded "s\s*(\d+)"
+     *  read the trailing s of any word before a
+     *  number ("Diaries 2") as a season. */
+    private fun statedNumberAfter(
+        title: String, word: String
+    ): Int? {
+        val tokens = rawTokens(title)
+        for ((index, token) in tokens.withIndex()) {
+            if (token == word) {
+                tokens.getOrNull(index + 1)?.let { next ->
+                    tokenNumber(
+                        next, index + 1 == tokens.lastIndex,
+                        romanXAllowed = true
+                    )?.let { return it }
+                }
+            }
+            Regex("""$word(\d+)""").matchEntire(token)
+                ?.groupValues?.get(1)?.toIntOrNull()
+                ?.let { return it }
+            // "2nd season" / "II season": the number
+            // stands BEFORE the word.
+            if (tokens.getOrNull(index + 1) == word) {
+                tokenNumber(
+                    token, false, romanXAllowed = true
+                )?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun seasonOf(title: String): Int? =
-        Regex("""(?:season|s)\s*(\d+)""")
-            .find(title.lowercase())?.groupValues?.get(1)
-            ?.toIntOrNull()
-            ?: Regex("""(\d+)(?:st|nd|rd|th)\s+season""")
-                .find(title.lowercase())?.groupValues?.get(1)
-                ?.toIntOrNull()
+        statedNumberAfter(title, "season")
+            ?: rawTokens(title).firstNotNullOfOrNull {
+                Regex("""s(\d+)""").matchEntire(it)
+                    ?.groupValues?.get(1)?.toIntOrNull()
+            }
+
     /** 0..1 identity score of a source title against
      *  the AniList name set. 0 = no distinctive token
-     *  in common (different anime, reject). */
+     *  in common (different anime, reject). Every
+     *  discriminator — movie/OVA/spinoff markers,
+     *  numeric/roman values, years, season, part —
+     *  is a set/value equality in BOTH directions:
+     *  a discriminator stated on only one side, or
+     *  stated differently, vetoes that variant. */
     internal fun titleScore(
         candidate: String, variants: List<String>
     ): Double {
-        val ct = titleTokens(candidate).toSet()
+        val ct = scoringTokens(candidate)
         if (ct.isEmpty()) return 0.0
+        val candidateMarkers = markerSet(candidate)
+        val candidateNumbers =
+            discriminatorItems(candidate)
+        val candidateYears = yearSet(candidate)
         var best = 0.0
         for (v in variants) {
-            val vt = titleTokens(v).toSet()
+            val vt = scoringTokens(v)
             if (vt.isEmpty()) continue
-            // Season stated on both sides must agree.
-            val cs = seasonOf(candidate); val vs = seasonOf(v)
-            if (cs != null && vs != null && cs != vs) continue
-            if (cs != null && vs == null && cs > 1) continue
-            // Part / year / spinoff vetoes (1.23.35):
-            // stated on both sides must agree; a
-            // spinoff/movie/OVA marker only on the
-            // candidate is a different work.
-            fun partOf(s: String) = Regex("""part\s*(\d+)""")
-                .find(s.lowercase())?.groupValues?.get(1)?.toIntOrNull()
-            val cp = partOf(candidate); val vp = partOf(v)
-            if (cp != null && vp != null && cp != vp) continue
-            if (cp != null && vp == null && cp > 1) continue
-            fun yearOf(s: String) = Regex("""\b(19|20)\d{2}\b""")
-                .find(s)?.value?.toIntOrNull()
-            val cy = yearOf(candidate); val vy = yearOf(v)
-            if (cy != null && vy != null && cy != vy) continue
-            val markers = setOf("spinoff","gaiden","movie","ova","specials")
-            if ((ct intersect markers).isNotEmpty() &&
-                (vt intersect markers).isEmpty()) continue
+            if (candidateMarkers != markerSet(v)) continue
+            if (!discriminatorsMatch(
+                    candidateNumbers,
+                    discriminatorItems(v)
+                )
+            ) {
+                continue
+            }
+            if (candidateYears != yearSet(v)) continue
             val inter = ct.intersect(vt).size.toDouble()
             if (inter == 0.0) continue
             val jaccard = inter / ct.union(vt).size
@@ -215,6 +545,45 @@ object TitleMatcher {
     internal fun titleAccepted(
         candidate: String, variants: List<String>
     ): Boolean = titleScore(candidate, variants) >= 0.5
+
+    /** A cached Found may serve the SEARCH road
+     *  only revalidated: episodes present and its
+     *  title still identities with this show. The
+     *  paired flag is no exemption here — this road
+     *  runs only when no live pairing/last-played
+     *  entry claimed the match, so a paired-flagged
+     *  entry is a leftover from a removed pairing
+     *  and its title must prove itself like any
+     *  search result (Naruto cached under
+     *  Apothecary never serves). Pure. */
+    internal fun cachedSearchFoundUsable(
+        found: Outcome.Found, variants: List<String>
+    ): Boolean =
+        found.episodes.isNotEmpty() &&
+            titleAccepted(found.anime.title, variants)
+
+    /** A cached Found may serve the KNOWN
+     *  (pairing/last-played) road only for the same
+     *  show URL, with episodes, and with the title
+     *  the pairing actually stored — token-equal,
+     *  so case/punctuation drift serves but a
+     *  different entry's title cached under this
+     *  URL (poisoned or re-paired) is evicted and
+     *  refetched under the stored title. A pairing
+     *  deliberately names a differently-titled
+     *  source entry, so this compares against the
+     *  STORED title, never the AniList variants; a
+     *  blank stored title states nothing to check.
+     *  Pure. */
+    internal fun cachedKnownFoundUsable(
+        found: Outcome.Found,
+        knownUrl: String, knownTitle: String
+    ): Boolean =
+        found.episodes.isNotEmpty() &&
+            found.anime.url == knownUrl &&
+            (knownTitle.isBlank() ||
+                rawTokens(found.anime.title) ==
+                    rawTokens(knownTitle))
 
     /** Exact whole episode among duplicates: a name
      *  stating a different season never wins; first
@@ -287,7 +656,7 @@ object TitleMatcher {
         // pairing still wins over it.
         lastPlayed: LastPlayedIdentity? = null
     ): Outcome {
-        val cacheKey = "v2:${media.id}:${source.id}"
+        val cacheKey = cacheKey(media.id, source.id)
         // 1. A stored pairing wins outright; failing that,
         // the last-played entry on its own source.
         // (animeUrl, animeTitle, paired)
@@ -334,14 +703,22 @@ object TitleMatcher {
             // EVERY Details entry. A cached Found for the
             // SAME show URL serves (and refreshes); a
             // re-pair to a different URL misses by URL and
-            // fetches fresh.
-            (cached(cacheKey) as? Outcome.Found)?.let { hit ->
-                if (hit.anime.url == known.first &&
-                    hit.episodes.isNotEmpty()
-                ) {
-                    return hit.copy(paired = paired)
-                }
+            // fetches fresh. Anything else cached here is
+            // STALE for this pairing — a Found for the old
+            // URL, an empty-episode Found, a NotFound from
+            // the search road — and is evicted BEFORE the
+            // fetch, so a failed/empty fetch can never
+            // leave the stale answer behind to serve the
+            // next entry (or a later un-paired road).
+            val hit = cached(cacheKey)
+            if (hit is Outcome.Found &&
+                cachedKnownFoundUsable(
+                    hit, known.first, known.second
+                )
+            ) {
+                return hit.copy(paired = paired)
             }
+            if (hit != null) cache.remove(cacheKey)
             val anime = SAnime.create().apply {
                 url = known.first
                 title = known.second
@@ -373,14 +750,25 @@ object TitleMatcher {
         // source" must actually search again, not replay the
         // ten-minute-old miss. Found cache still serves.
         cached(cacheKey)?.let {
-            if (it is Outcome.Found && !it.paired &&
-                !titleAccepted(
-                    it.anime.title, nameVariants(media)
+            if (it is Outcome.Found &&
+                !cachedSearchFoundUsable(
+                    it, nameVariants(media)
                 )
             ) {
+                // Wrong-title (paired-flagged or not)
+                // or empty-episode Found: evict and
+                // search fresh instead of serving it.
                 cache.remove(cacheKey)
             } else if (!(manual && it is Outcome.NotFound)) {
-                return it
+                // A surviving paired-flagged entry
+                // reached this road with no live
+                // pairing behind it; it serves as the
+                // search match it revalidated as.
+                return if (it is Outcome.Found) {
+                    it.copy(paired = false)
+                } else {
+                    it
+                }
             }
         }
 

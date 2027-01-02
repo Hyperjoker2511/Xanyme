@@ -399,6 +399,272 @@ internal fun prefetchDue(
         positionMs >= durationMs / 2
 }
 
+/**
+ * Details-fill buffer gate (1.23.37), local to the
+ * player so it never depends on a StreamWalkPolicy
+ * signature: preset-aware, with low-buffer hysteresis.
+ * The old fixed 30 s bar starved the Light preset
+ * (min 15 s / max 30 s buffered ahead is its whole
+ * window) and its halfway leg launched the fill with
+ * almost nothing buffered, competing with a stream
+ * already struggling. Resume/start bar = the preset's
+ * own minBuffer (Light 15 s, Standard 20 s, Generous
+ * 30 s); the halfway leg still needs half that bar
+ * buffered ahead; a fully buffered remainder is due
+ * at once (nothing left to compete with). Pure.
+ */
+internal fun detailsFillResumeBufferMs(
+    presetMinBufferMs: Int
+): Long = presetMinBufferMs.coerceIn(10_000, 30_000)
+    .toLong()
+
+internal fun detailsFillHalfwayBufferMs(
+    presetMinBufferMs: Int
+): Long = (detailsFillResumeBufferMs(presetMinBufferMs) / 2)
+    .coerceAtLeast(5_000L)
+
+/** Pause bar, well under the resume bar (hysteresis):
+ *  dipping under it pauses NEW detail launches, and
+ *  only climbing back to the resume bar restarts
+ *  them — a rebuffer that recovers to the 2.5-3 s
+ *  after-rebuffer buffer never flaps the fill. */
+internal fun detailsFillPauseBufferMs(
+    presetMinBufferMs: Int
+): Long = (detailsFillResumeBufferMs(presetMinBufferMs) / 4)
+    .coerceIn(3_000L, 6_000L)
+
+/** Time-based details-fill fallback (review fix):
+ *  a stream that holds a steady few seconds ahead
+ *  but never reaches the preset resume bar (and is
+ *  not halfway) left a paused fill paused forever —
+ *  resume was unreachable. Twenty seconds of actual
+ *  playing since the first frame with at least 5 s
+ *  buffered ahead is due: playback is proven
+ *  healthy, the fill is bounded/serial behind it,
+ *  and buffering still pauses new launches. Pure. */
+internal fun detailsFillTimeFallbackDue(
+    playingSinceFirstFrameMs: Long,
+    bufferedAheadMs: Long
+): Boolean = playingSinceFirstFrameMs >= 20_000L &&
+    bufferedAheadMs >= 5_000L
+
+internal fun detailsFillDueLocal(
+    bufferedAheadMs: Long,
+    positionMs: Long,
+    durationMs: Long,
+    presetMinBufferMs: Int,
+    playingSinceFirstFrameMs: Long = 0L
+): Boolean {
+    val ahead = bufferedAheadMs.coerceAtLeast(0L)
+    if (detailsFillTimeFallbackDue(
+            playingSinceFirstFrameMs, ahead
+        )
+    ) {
+        return true
+    }
+    if (ahead >=
+        detailsFillResumeBufferMs(presetMinBufferMs)
+    ) {
+        return true
+    }
+    if (durationMs > 0L && positionMs >= 0L &&
+        positionMs + ahead >= durationMs
+    ) {
+        // Whole remainder buffered: due even when the
+        // remainder is shorter than the resume bar.
+        return ahead > 0L
+    }
+    return durationMs > 0L &&
+        positionMs >= durationMs / 2 &&
+        ahead >= detailsFillHalfwayBufferMs(
+            presetMinBufferMs
+        )
+}
+
+/**
+ * Should NEW detail launches pause for buffer health?
+ * Buffering always pauses (never cancels — in-flight
+ * slots finish, the queue survives); a low buffer
+ * pauses before the rebuffer lands; once paused, only
+ * the resume bar (or a fully buffered remainder, or
+ * halfway with its minimum) unpauses. Pure.
+ */
+internal fun detailsPausedForBuffer(
+    buffering: Boolean,
+    bufferedAheadMs: Long,
+    positionMs: Long,
+    durationMs: Long,
+    presetMinBufferMs: Int,
+    currentlyPaused: Boolean,
+    playingSinceFirstFrameMs: Long = 0L
+): Boolean {
+    if (buffering) return true
+    val ahead = bufferedAheadMs.coerceAtLeast(0L)
+    return if (currentlyPaused) {
+        !detailsFillDueLocal(
+            ahead, positionMs, durationMs,
+            presetMinBufferMs,
+            playingSinceFirstFrameMs
+        )
+    } else {
+        ahead <
+            detailsFillPauseBufferMs(presetMinBufferMs) &&
+            !detailsFillDueLocal(
+                ahead, positionMs, durationMs,
+                presetMinBufferMs,
+                playingSinceFirstFrameMs
+            )
+    }
+}
+
+/**
+ * Manual subtitle-offset re-prepare decision
+ * (1.23.37): the parser shifts cues at parse time, so
+ * already-buffered cues keep the OLD offset until the
+ * item is rebuilt. A manual change re-prepares the
+ * SAME link at the same place (debounced by the
+ * caller); an unchanged value, a link that is no
+ * longer current, or a stream with no text at all
+ * never re-prepares. A signed-looking link never
+ * re-prepares either (review fix): rebuilding the
+ * item re-fetches the signed address, which may be
+ * single-use or aged out, and a subtitle-timing tap
+ * must not kill a playing stream — the caller says
+ * so plainly and the live parser offset applies to
+ * cues parsed from then on. Pure.
+ */
+internal fun subOffsetReprepareDue(
+    oldOffsetMs: Int,
+    newOffsetMs: Int,
+    scheduledLinkUrl: String,
+    currentLinkUrl: String,
+    hasText: Boolean
+): Boolean = hasText &&
+    scheduledLinkUrl.isNotBlank() &&
+    scheduledLinkUrl == currentLinkUrl &&
+    !com.xanyme.app.data.StreamWalkPolicy
+        .looksSignedUrl(scheduledLinkUrl) &&
+    PlayerPrefs.clampSubtitleOffsetMs(oldOffsetMs) !=
+    PlayerPrefs.clampSubtitleOffsetMs(newOffsetMs)
+
+/**
+ * Quality-tap fresh-resolve decision (review fix),
+ * mirroring the bridge's variantNeedsFreshResolve:
+ * uninitialized always resolves; an initialized
+ * placeholder (blank / about:blank / null address —
+ * nothing playable rides it) resolves; an
+ * initialized SIGNED address resolves fresh on the
+ * tap (the kept copy may have aged). Only an
+ * initialized, usable, unsigned address is final
+ * and plays as stated. Pure.
+ */
+internal fun variantFreshResolveDue(
+    initialized: Boolean,
+    url: String
+): Boolean =
+    com.xanyme.app.data.StreamWalkPolicy
+        .isBlankPlaceholderUrl(url) ||
+        com.xanyme.app.data.StreamWalkPolicy
+            .looksSignedUrl(url) ||
+        !initialized
+
+/**
+ * Does a Quality tap enter the kept-variant fresh
+ * resolve instead of preparing the stated link?
+ * [matchingVariants] are the kept variants matching
+ * the tapped height/title, as initialized-to-url.
+ * A matching variant that needs a fresh resolve
+ * enters; a tapped link that itself needs one
+ * enters when a matching kept variant exists to
+ * resolve against (its stated copy may be the aged
+ * signed one); the kept-placeholder mirror stands:
+ * an uninitialized link with any kept variant
+ * enters. No kept variant at all = nothing to
+ * resolve against, the stated link plays as-is.
+ * Pure.
+ */
+internal fun keptQualityResolveDue(
+    linkInitialized: Boolean,
+    linkUrl: String,
+    matchingVariants: List<Pair<Boolean, String>>,
+    hasAnyKeptVariant: Boolean
+): Boolean =
+    matchingVariants.any { (initialized, url) ->
+        variantFreshResolveDue(initialized, url)
+    } ||
+        (matchingVariants.isNotEmpty() &&
+            variantFreshResolveDue(
+                linkInitialized, linkUrl
+            )) ||
+        (!linkInitialized && hasAnyKeptVariant)
+
+/**
+ * Exact borrowed-file identity (review fix): donor
+ * headers route ONLY the stamped borrowed files
+ * still present on the link. A stamped set disjoint
+ * from the current files routes nothing — never
+ * every file (the link's own files beside a stale
+ * stamp must not fetch under the donor identity) —
+ * and a legacy unstamped borrowed set routes
+ * nothing either: without the stamp no file can be
+ * proven the donor's, so exact-stamped-only is the
+ * safe road. New borrows always stamp. Pure.
+ */
+internal fun borrowedSubtitleRouteUrls(
+    link: VideoLink
+): Set<String> = link.borrowedSubtitleUrls.toSet()
+    .intersect(
+        link.subtitleUrls.map { it.second }.toSet()
+    )
+
+/**
+ * Hard-server borrowed strip (review fix): remove
+ * exactly the stamped borrowed files, keep every
+ * other file (own files always stay selectable),
+ * and clear the borrowed identity once no stamped
+ * file remains. A legacy unstamped link is left
+ * untouched — borrowedFrom alone cannot prove
+ * which files are the donor's, and stripping all
+ * of them could drop the server's own files.
+ * Caller decides the link is hard. Pure.
+ */
+internal fun hardStripBorrowedSubtitles(
+    link: VideoLink
+): VideoLink {
+    val stamped = link.borrowedSubtitleUrls.toSet()
+    if (stamped.isEmpty()) return link
+    return link.copy(
+        subtitleUrls = link.subtitleUrls.filter {
+            it.second !in stamped
+        },
+        borrowedSubtitlesFrom = "",
+        borrowedSubtitleHeaders = emptyMap(),
+        borrowedSubtitleUrls = emptyList()
+    )
+}
+
+/**
+ * Playback-cache header identity (review fix): the
+ * cache key hashes the header set it is handed, so
+ * it must name BOTH identities a prepare fetches
+ * under — the stream's base headers and, when
+ * subtitle routing is active, the subtitle/donor
+ * headers. Subtitle entries are namespaced so a
+ * donor Referer never overwrites the stream's in
+ * the combined map; no subtitle routing = the base
+ * set alone, exactly the old identity. Pure.
+ */
+internal fun playbackCacheHeaderIdentity(
+    baseHeaders: Map<String, String>,
+    subtitleHeaders: Map<String, String>
+): Map<String, String> = if (subtitleHeaders.isEmpty()) {
+    baseHeaders
+} else {
+    baseHeaders + subtitleHeaders.mapKeys {
+        "subtitle:" + it.key
+    }
+}
+
 /** Cue-heal watch window (1.22.15, row 128; reviewer P1-2):
  *  45 s of accumulated PLAYING (episode) time with a
  *  selected text track and zero cues before the
@@ -2327,6 +2593,16 @@ internal fun mergeIncomingLinks(
                     old.borrowedSubtitleHeaders.ifEmpty {
                         link.borrowedSubtitleHeaders
                     },
+                // Borrowed-file identity unions with
+                // the tracks it names (1.23.37); a copy
+                // either side proved initialized is
+                // final, never demoted to placeholder.
+                borrowedSubtitleUrls = (
+                    old.borrowedSubtitleUrls +
+                        link.borrowedSubtitleUrls
+                    ).distinct(),
+                initialized = old.initialized ||
+                    link.initialized,
                 // Identity fills in, never blanks out.
                 hoster = if (old.hoster.isStated) {
                     old.hoster
@@ -3109,7 +3385,11 @@ internal fun Video.toLink(
             .VideoAbiCompat.statusNameOf(this),
         droppedTracks = droppedTracks.toList(),
         hasMasterPin = masterPin != null,
-        masterPinHeight = masterPin?.height
+        masterPinHeight = masterPin?.height,
+        // Kept-placeholder mirror (1.23.37): the
+        // link carries the stated Video's own
+        // initialized fact into the player.
+        initialized = initialized
     )
 }
 
@@ -3303,9 +3583,13 @@ internal fun subtitleBorrowRecipient(
  * languages, Japanese tie-break — blind to which
  * encode the recipient actually is, so a Dub cut with
  * the OP removed borrowed cues timed for a cut with
- * it. Ranking now, per recipient: same server family
- * (name, then shared host), encode match from chapter
- * / OP / ED / duration-proxy marks where stated, same
+ * it. Ranking now, per recipient (1.23.37: encode
+ * BEFORE family — a same-family donor from a
+ * different cut drifts every cue, a different-family
+ * donor from the same cut does not): encode match
+ * from chapter / OP / ED / duration-proxy marks
+ * where stated, same server family (name, then
+ * shared host), same
  * type (Soft/Sub), a subtitle language the viewer or
  * the recipient states, most languages (the owner
  * rule: the same languages as sub), Japanese audio,
@@ -3402,14 +3686,12 @@ internal fun rankedSubtitleDonors(
     }
     return donors.withIndex().sortedWith(
         compareBy<IndexedValue<VideoLink>> {
-            familyRank(it.value)
+            subtitleEncodeMatch(recipient, it.value).first
         }
-            .thenBy {
-                subtitleEncodeMatch(recipient, it.value).first
-            }
             .thenBy {
                 subtitleEncodeMatch(recipient, it.value).second
             }
+            .thenBy { familyRank(it.value) }
             .thenBy { typeRank(it.value) }
             .thenBy { languageRank(it.value) }
             .thenByDescending { languageCount(it.value) }
@@ -3448,7 +3730,7 @@ internal fun subtitleDonorChoices(
  * ([subtitleBorrowRecipient]: Dub, generic Sub, or
  * proven-no-text) borrows the files of ITS best
  * loaded sibling donor ([rankedSubtitleDonors] —
- * same family/encode first, not one global donor).
+ * encode/family first, not one global donor).
  * Hard-sub servers never borrow (burned-in text plus a
  * file would double-subtitle), a server with its own
  * files never borrows, and borrowed files are labelled
@@ -3482,9 +3764,17 @@ internal fun borrowSiblingSubtitles(
         if (!subtitleBorrowRecipient(link, provenNoTextUrls)) {
             link
         } else {
+            // Auto borrowing refuses a rank-3 donor
+            // (1.23.37): marks far apart = a different
+            // cut, its cues would drift all episode.
+            // The viewer's own explicit donor tap
+            // (borrowSubtitlesFromExplicitDonor) still
+            // borrows it — their choice, said plainly.
             val donor = rankedSubtitleDonors(
                 links, link, preferredSubtitleLang
-            ).firstOrNull()
+            ).firstOrNull {
+                subtitleEncodeMatch(link, it).first < 3
+            }
             if (donor == null) {
                 link
             } else {
@@ -3499,7 +3789,9 @@ internal fun borrowSiblingSubtitles(
                     // recipient server's Referer/Origin.
                     borrowedSubtitleHeaders =
                         com.xanyme.app.data.StreamEngine
-                            .borrowedHeaders(donor.headers)
+                            .borrowedHeaders(donor.headers),
+                    borrowedSubtitleUrls =
+                        donor.subtitleUrls.map { it.second }
                 )
             }
         }
@@ -3552,7 +3844,9 @@ internal fun borrowSubtitlesFromExplicitDonor(
                 .ifBlank { "another server" },
             borrowedSubtitleHeaders =
                 com.xanyme.app.data.StreamEngine
-                    .borrowedHeaders(donor.headers)
+                    .borrowedHeaders(donor.headers),
+            borrowedSubtitleUrls =
+                donor.subtitleUrls.map { it.second }
         )
     }
 }

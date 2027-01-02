@@ -1913,11 +1913,40 @@ object StreamWalkPolicy {
         powerful && !weak -> 2
         else -> 1
     }
-    /** Details fill launches only with a real buffer
-     *  (>=30s ahead or halfway), never on first frame. */
-    fun detailsFillDue(bufferedAheadMs: Long, positionMs: Long, durationMs: Long): Boolean =
-        bufferedAheadMs >= 30_000L ||
-            (durationMs > 0L && positionMs >= durationMs / 2)
+    /** Default buffered-ahead threshold for the
+     *  details fill: the Standard/Generous shape.
+     *  A caller on the Light buffer preset (15s min
+     *  / 30s max) passes its preset threshold —
+     *  requiring 30s ahead there meant the fill
+     *  effectively never launched early. */
+    const val DETAILS_FILL_BUFFERED_MS = 30_000L
+
+    /** Details fill launches only with a real buffer,
+     *  never on first frame: [bufferedThresholdMs]
+     *  ahead (the viewer's buffer-preset threshold;
+     *  default keeps the old 30s for existing
+     *  callers), or halfway through the episode
+     *  WITH a minimum buffer still ahead
+     *  ([DRAIN_MIN_BUFFERED_AHEAD_MS], capped by the
+     *  threshold itself). Halfway alone is not
+     *  enough: at halfway with an empty buffer the
+     *  fill would compete with a rebuffering stream
+     *  — exactly what the gate exists to prevent. */
+    fun detailsFillDue(
+        bufferedAheadMs: Long,
+        positionMs: Long,
+        durationMs: Long,
+        bufferedThresholdMs: Long = DETAILS_FILL_BUFFERED_MS
+    ): Boolean {
+        val threshold = bufferedThresholdMs.coerceAtLeast(1L)
+        if (bufferedAheadMs >= threshold) return true
+        val halfwayFloor = minOf(
+            DRAIN_MIN_BUFFERED_AHEAD_MS, threshold
+        )
+        return durationMs > 0L &&
+            positionMs >= durationMs / 2 &&
+            bufferedAheadMs >= halfwayFloor
+    }
 
     /** Same-source failover bound (1.23.30):
      *  before other sources, at most this many
@@ -2209,12 +2238,26 @@ object StreamWalkPolicy {
     data class ResolveCandidate(
         val preferred: Boolean,
         val groupKey: String,
-        val score: Int = 0
+        val score: Int = 0,
+        /** The source already finished this video
+         *  (link/headers/tracks final, no resolve
+         *  round trip). A tie-break only, after
+         *  [score]: an initialized variant at the
+         *  same score is the representative, because
+         *  it plays without burning a resolve share
+         *  or risking the link on a resolve the
+         *  source never asked for — but a higher-
+         *  scored uninitialized variant still wins,
+         *  so quality preference is never overridden
+         *  by readiness alone. Default false keeps
+         *  existing constructions compiling. */
+        val initialized: Boolean = false
     )
 
     /** Which videos resolve NOW on the play road: the
      *  preferred video and one representative per
-     *  type/language group (highest score in the group).
+     *  type/language group (highest score in the
+     *  group, initialized breaking a score tie).
      *  The other resolution variants defer to the Quality
      *  drain instead of burning serial resolve shares
      *  before first playback. Without deferral (drain /
@@ -2237,6 +2280,13 @@ object StreamWalkPolicy {
                 compareBy<IndexedValue<ResolveCandidate>> {
                     if (it.value.preferred) 1 else 0
                 }.thenBy { it.value.score }
+                    // Initialized breaks a score tie
+                    // only (see ResolveCandidate):
+                    // ready-to-play beats needs-resolve
+                    // at equal quality, never above it.
+                    .thenBy {
+                        if (it.value.initialized) 1 else 0
+                    }
                     .thenBy { -it.index }
             )
             representative?.let { out += it.index }

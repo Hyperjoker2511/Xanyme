@@ -173,10 +173,11 @@ internal fun healthOutcomeRecordable(
     rateLimited: Boolean,
     neverTried: Boolean,
     timedOut: Boolean,
-    deadlineDeferred: Boolean
+    deadlineDeferred: Boolean,
+    placeholderOnly: Boolean = false
 ): Boolean {
     if (rateLimited || neverTried || timedOut ||
-        deadlineDeferred
+        deadlineDeferred || placeholderOnly
     ) {
         return false
     }
@@ -202,6 +203,102 @@ internal fun listingParksFailed(
 ): Boolean =
     videosEmpty && !deadlineDeferred &&
         !rateLimited && !timedOutOnly && !statedError
+
+/** Normalized track identity for recovery/merge
+ *  dedupe (1.23.37). Pure. Language is trimmed /
+ *  lower-cased and the address is canonicalised
+ *  for COMPARISON only (scheme/host case, default
+ *  port and relative-vs-absolute forms of one
+ *  rendition collapse); the kept track's own URL
+ *  is never rewritten by this key, and a signed
+ *  query still differs byte for byte. */
+internal fun normalizedTrackDedupeKey(
+    lang: String,
+    url: String,
+    baseUrl: String? = null
+): String {
+    val raw = url.trim()
+    val absolute = normalizeUrlForPlayback(raw, baseUrl)
+        ?: raw
+    val canonical = absolute.toHttpUrlOrNull()
+        ?.toString() ?: absolute
+    return lang.trim().lowercase() + "|" + canonical
+}
+
+/** Quality-tap fresh-resolve decision (1.23.37).
+ *  Pure. An initialized variant with a usable,
+ *  unsigned address is final and plays as stated.
+ *  An initialized PLACEHOLDER (no usable address)
+ *  must still resolve — initialized never dresses
+ *  a placeholder as unusable — and an initialized
+ *  SIGNED address resolves fresh on the tap (the
+ *  kept copy may have aged), with the signed
+ *  original kept only as the fallback when the
+ *  fresh resolve gives nothing usable. An
+ *  uninitialized variant always resolves. */
+internal fun variantNeedsFreshResolve(
+    initialized: Boolean,
+    originalUrl: String?
+): Boolean = when {
+    originalUrl.isNullOrBlank() -> true
+    StreamWalkPolicy.looksSignedUrl(originalUrl) -> true
+    else -> !initialized
+}
+
+/** Placeholder-only outcome (1.23.37 review):
+ *  stated variants kept for their tap, nothing
+ *  playable yet, and NO dropped/failure verdict
+ *  was earned. Such an answer is pending /
+ *  deferred on EVERY road (details, manual,
+ *  donor, self-test) — never FAILED, never a
+ *  health strike, never a parked dropped row.
+ *  A real resolve failure carries a dropped row
+ *  and still fails exactly as before. Pure. */
+internal fun isPlaceholderOnlyOutcome(
+    videosEmpty: Boolean,
+    pendingVariantsEmpty: Boolean,
+    droppedEmpty: Boolean
+): Boolean =
+    videosEmpty && !pendingVariantsEmpty && droppedEmpty
+
+/** Representative-choice initialized fact
+ *  (1.23.37 review): only an initialized variant
+ *  with a usable UNSIGNED address counts as
+ *  ready-to-play for the tie-break. An
+ *  initialized placeholder (no usable address)
+ *  or signed address (may have aged, resolves
+ *  fresh on tap) passes false, so it never wins
+ *  the representative slot over a variant that
+ *  can actually play as stated. Pure. */
+internal fun representativeInitialized(
+    initialized: Boolean,
+    normalizedUrl: String?
+): Boolean =
+    initialized && !normalizedUrl.isNullOrBlank() &&
+        !StreamWalkPolicy.looksSignedUrl(normalizedUrl)
+
+/** Deadline for the legs BEFORE the verified
+ *  in-stream-audio strip (1.23.37 review): the
+ *  strip is correctness (a master plus its own
+ *  rendition breaks playback), so expansion /
+ *  recovery may not eat the whole shared
+ *  deadline and leave it nothing — they stop
+ *  [reserveMs] early and the strip keeps that
+ *  slice. Only when the remaining window is
+ *  comfortably larger than the reserve plus the
+ *  strip's own 400ms floor; a tiny window is
+ *  left whole (the strip then runs cache-only,
+ *  exactly as before). Pure. */
+internal fun preStripDeadlineMs(
+    nowMs: Long,
+    deadlineMs: Long,
+    reserveMs: Long = 900L
+): Long =
+    if (deadlineMs - nowMs > reserveMs + 400L) {
+        deadlineMs - reserveMs
+    } else {
+        deadlineMs
+    }
 
 object ExtensionBridge {
 
@@ -1359,12 +1456,57 @@ object ExtensionBridge {
                     )
             }
             .filter { !alreadyReturned(it) }
-        if (fresh.isNotEmpty() || outcome.dropped.isNotEmpty()) {
+        // Raw signed playable links are NEVER parked
+        // (1.23.37): a signed copy merged minutes
+        // later on retry / switch-back is an aged or
+        // single-use link dressed as fresh. It still
+        // publishes live below — Quality merges it
+        // NOW, while it is fresh, and its tap
+        // prepares / fresh-resolves it — but no
+        // stored copy survives this moment. A
+        // local-proxy rewrite is not signed and
+        // parks exactly as before. Signed AUDIO /
+        // SUBTITLE track addresses age the same way
+        // (review): the parked copy keeps the
+        // unsigned video but drops its signed
+        // tracks; the live publish below keeps
+        // every track exactly as stated, fresh.
+        fun parkCopy(video: Video): Video? {
+            if (StreamWalkPolicy
+                    .looksSignedUrl(video.videoUrl)
+            ) {
+                return null
+            }
+            val subs = video.subtitleTracks.filter {
+                !StreamWalkPolicy.looksSignedUrl(it.url)
+            }
+            val audios = video.audioTracks.filter {
+                !StreamWalkPolicy.looksSignedUrl(it.url)
+            }
+            return if (subs.size ==
+                video.subtitleTracks.size &&
+                audios.size == video.audioTracks.size
+            ) {
+                video
+            } else {
+                VideoAbiCompat.carryVideoState(
+                    video,
+                    video.copy(
+                        subtitleTracks = subs,
+                        audioTracks = audios
+                    )
+                )
+            }
+        }
+        val parkable = fresh.mapNotNull { parkCopy(it) }
+        if (parkable.isNotEmpty() ||
+            outcome.dropped.isNotEmpty()
+        ) {
             lateByKey.merge(
                 key,
                 Parked(
-                    fresh, outcome.dropped, now,
-                    fresh.map { outcome.identity }
+                    parkable, outcome.dropped, now,
+                    parkable.map { outcome.identity }
                 )
             ) { old, add ->
                 // Identity-aware distinct (gate P1-3):
@@ -1377,6 +1519,11 @@ object ExtensionBridge {
                     mutableListOf<HosterIdentity>()
                 (old.videos.zip(old.identities) +
                     add.videos.zip(add.identities))
+                    .mapNotNull { (video, identity) ->
+                        parkCopy(video)?.let {
+                            it to identity
+                        }
+                    }
                     .forEach { (video, identity) ->
                         if (seen.add(
                                 videoIdentityKey(
@@ -2587,7 +2734,14 @@ object ExtensionBridge {
                 neverTried = neverTried,
                 timedOut = timedOut,
                 deadlineDeferred =
-                    outcome.deadlineDeferred
+                    outcome.deadlineDeferred,
+                // Placeholder-only is pending, not
+                // a dead server: no health strike.
+                placeholderOnly = isPlaceholderOnlyOutcome(
+                    outcome.videos.isEmpty(),
+                    outcome.pendingVariants.isEmpty(),
+                    outcome.dropped.isEmpty()
+                )
             )
         ) {
             SourceHealth.recordServerOutcome(
@@ -3039,9 +3193,13 @@ object ExtensionBridge {
                         SourceRateGate.isRateLimited(it)
                     }
                     when {
-                        outcome.videos.isNotEmpty() ||
-                            outcome.pendingVariants
-                                .isNotEmpty() -> {
+                        // READY only with a playable
+                        // video in hand (1.23.37): a
+                        // placeholder-only answer
+                        // (stated variants, nothing
+                        // usable yet) is pending
+                        // below, never ready.
+                        outcome.videos.isNotEmpty() -> {
                             readyCount.incrementAndGet()
                             if (outcome
                                     .pendingVariants
@@ -3082,6 +3240,36 @@ object ExtensionBridge {
                                         pending.source
                                     ).coerceAtLeast(60L)
                             )
+                        }
+                        outcome.pendingVariants
+                            .isNotEmpty() -> {
+                            // Placeholder-only
+                            // (1.23.37): stated
+                            // variants kept for their
+                            // tap, nothing playable
+                            // yet. Pending
+                            // deferredOnly — the auto
+                            // fill does not re-ask it,
+                            // a tap / manual Load all
+                            // does — never READY,
+                            // never failed, and no
+                            // stream success is noted
+                            // for a link nobody has.
+                            pending.deferredOnlyKeys +=
+                                hosterKey(hoster)
+                            pending.restoreFront(hoster)
+                            if (pending.ledger.stateOf(
+                                    hosterKey(hoster)
+                                ) != StreamWalkPolicy
+                                    .SlotState.PLAYING
+                            ) {
+                                pending.markSlot(
+                                    hoster,
+                                    StreamWalkPolicy
+                                        .SlotState
+                                        .NOT_TRIED
+                                )
+                            }
                         }
                         outcome.deadlineDeferred ||
                             isAbandonRefusalOutcome(
@@ -4071,12 +4259,25 @@ object ExtensionBridge {
                     ?: "no videos"
             }
         )
+        // Placeholder-only (review): stated
+        // variants kept for their quality tap,
+        // nothing playable yet, no failure verdict
+        // earned — pending/deferred, never FAILED
+        // (the details road already answered so;
+        // a joined details outcome must not turn
+        // failed just because a hand tap read it).
+        val placeholderOnly = isPlaceholderOnlyOutcome(
+            outcome.videos.isEmpty(),
+            outcome.pendingVariants.isEmpty(),
+            outcome.dropped.isEmpty()
+        )
         val state = when {
             outcome.videos.isNotEmpty() ->
                 ManualPickState.PLAYABLE
             outcome.errors.any {
                 SourceRateGate.isRateLimited(it)
             } -> ManualPickState.RATE_LIMITED
+            placeholderOnly -> ManualPickState.NOT_TRIED
             outcome.deadlineDeferred ->
                 ManualPickState.DEADLINE_DEFERRED
             isAbandonRefusalOutcome(outcome.errors) ->
@@ -4184,8 +4385,29 @@ object ExtensionBridge {
             ManualPickState.DEADLINE_DEFERRED,
             ManualPickState.NOT_TRIED -> {
                 // Restore pending, no park, no door:
-                // not a dead server.
+                // not a dead server. Placeholder-
+                // only also goes deferredOnly (the
+                // auto fill does not re-ask it; the
+                // kept variants stay tappable) and
+                // back to NOT_TRIED in the ledger,
+                // exactly as the details road left
+                // it — never demoting a playing slot.
+                if (placeholderOnly) {
+                    pending.deferredOnlyKeys +=
+                        hosterKey(hoster)
+                }
                 pending.restoreFront(hoster)
+                if (placeholderOnly &&
+                    pending.ledger.stateOf(
+                        hosterKey(hoster)
+                    ) != StreamWalkPolicy
+                        .SlotState.PLAYING
+                ) {
+                    pending.markSlot(
+                        hoster,
+                        StreamWalkPolicy.SlotState.NOT_TRIED
+                    )
+                }
             }
             ManualPickState.STALE -> Unit
         }
@@ -4267,14 +4489,22 @@ object ExtensionBridge {
 
     /** Quality-tap resolve (1.23.29): resolve exactly
      *  the kept variant the viewer tapped (slot +
-     *  height/title/bitrate), serially, full manual
-     *  budget. Null = no kept variant matches or
-     *  none states a usable address. An already-
-     *  initialized variant is USABLE as-is and
-     *  plays (gate P2 — returning null dressed it
-     *  as "unusable link shape"); resolveVariant
-     *  Manual returns its normalized original.
-     *  429 propagates. */
+     *  height/title/bitrate), serially, inside ONE
+     *  20s tap deadline (1.23.37,
+     *  [StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS]):
+     *  the drain cancel-and-join, the variant-mutex
+     *  wait, the fresh resolve and the legacy leg
+     *  all draw from that one deadlineAt, never a
+     *  fresh budget stacked behind each leg. Null =
+     *  no kept variant matches or none states a
+     *  usable address. An initialized variant with
+     *  a usable unsigned address plays as stated;
+     *  an initialized placeholder must resolve, and
+     *  an initialized signed address resolves fresh
+     *  with the signed original as fallback only
+     *  ([variantNeedsFreshResolve]). A 429
+     *  propagates — including this slot's / host's
+     *  own scoped wait the drain just met. */
     suspend fun resolvePendingVariantForQuality(
         sourceId: Long,
         episodeUrl: String,
@@ -4283,6 +4513,10 @@ object ExtensionBridge {
         titleHint: String = "",
         bitrate: Int = 0
     ): Video? {
+        // One 20s deadline from the tap itself,
+        // fixed BEFORE any leg below spends it.
+        val deadlineAtMs = System.currentTimeMillis() +
+            StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS
         val pending = livePending("$sourceId|$episodeUrl")
             ?: return null
         val kept = pending.pendingVariants(slotId)
@@ -4324,27 +4558,79 @@ object ExtensionBridge {
             winners.map { it.first.video.videoUrl }
                 .distinct().size > 1) return null
         val match = winners.first().first
+        // Load-all yields to the tap (1.23.37):
+        // cancel AND join the drain, charged to the
+        // one deadline, BEFORE this variant resolves
+        // — never a resolve beside the drain's own
+        // extraction. If the drain is still
+        // unwinding past its bound, nothing new is
+        // asked: an initialized usable original is
+        // the fallback, anything else defers as
+        // null with its row still tappable.
+        if (!cancelAndJoinDrain(pending)) {
+            val keptVideo = match.video
+            if (!keptVideo.initialized) return null
+            val url = normalizeUrlForPlayback(
+                keptVideo.videoUrl,
+                sourceBaseOf(pending.source)
+            ) ?: return null
+            return VideoAbiCompat.carryVideoState(
+                keptVideo,
+                keptVideo.copy(videoUrl = url)
+            )
+        }
+        // The drain may have met this slot's / host's
+        // own real 429 just before it stopped: never
+        // resolve behind it. The 429 propagates so
+        // the caller plain-waits; other servers'
+        // breakers never refuse this tap.
+        val slotHoster = pending.peekBySlot(slotId)
+        if (slotHoster != null &&
+            pending.manualTapWaitSeconds(slotHoster) > 0L
+        ) {
+            throw HttpException(429)
+        }
         return resolveVariantManual(
             pending.source, match.video,
-            StreamWalkPolicy.MANUAL_PENDING_MS
+            StreamWalkPolicy.MANUAL_PENDING_MS,
+            deadlineAtMs = deadlineAtMs
         )
     }
 
     /**
      * Resolve exactly ONE kept variant on the
-     * viewer's tap, serially, inside [budget].
-     * A usable original link is kept when resolve
-     * fails; separate subtitle/audio tracks from
-     * either side survive the merge. Returns null
-     * only when neither side states a usable
-     * address. A 429 propagates as-is (hard stop:
-     * the caller plain-waits, nothing retries).
+     * viewer's tap, serially, inside the ONE
+     * [deadlineAtMs] the tap fixed (default: now +
+     * [budget], computed before the mutex so the
+     * mutex wait is charged to it, 1.23.37). The
+     * fresh resolve and the legacy leg each get
+     * only what remains of that deadline — legacy
+     * never stacks a fresh half-budget behind a
+     * spent resolve. An initialized placeholder
+     * must resolve; an initialized signed address
+     * resolves fresh and falls back to the signed
+     * original only when the fresh answer is
+     * unusable; an initialized unsigned address
+     * plays as stated. Separate subtitle/audio
+     * tracks from either side survive the merge
+     * (normalized dedupe), and verified in-stream
+     * audio is stripped on this road too, inside
+     * the same deadline. Returns null only when
+     * neither side states a usable address. A 429
+     * propagates as-is (hard stop: the caller
+     * plain-waits, nothing retries, and the signed
+     * fallback never dresses a 429 as success).
      */
     suspend fun resolveVariantManual(
         source: AnimeCatalogueSource,
         video: Video,
-        budget: Long
-    ): Video? = variantMutex.withLock {
+        budget: Long,
+        deadlineAtMs: Long =
+            System.currentTimeMillis() +
+                budget.coerceAtLeast(1L)
+    ): Video? {
+        fun remainingMs(): Long =
+            deadlineAtMs - System.currentTimeMillis()
         fun normalized(candidate: Video): Video? {
             val url = normalizeUrlForPlayback(
                 candidate.videoUrl, sourceBaseOf(source)
@@ -4354,14 +4640,62 @@ object ExtensionBridge {
                 candidate.copy(videoUrl = url)
             )
         }
+        // Strip verified in-stream audio on this
+        // road too (every road, 1.23.37), off the
+        // caller's thread and inside the tap
+        // deadline; a signed master is never
+        // fetched for it (fetchPlaylistOutcome
+        // guard), so this stays cheap there.
+        suspend fun stripped(candidate: Video?): Video? =
+            if (candidate == null) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    stripVerifiedInStreamAudio(
+                        listOf(candidate), deadlineAtMs
+                    ).firstOrNull() ?: candidate
+                }
+            }
         val original = normalized(video)
-        if (source !is AnimeHttpSource || video.initialized) {
-            return@withLock original
+        if (source !is AnimeHttpSource ||
+            !variantNeedsFreshResolve(
+                video.initialized, original?.videoUrl
+            )
+        ) {
+            return stripped(original)
+        }
+        // The mutex wait itself is charged to the
+        // tap deadline (review): a queued tap never
+        // waits past its deadline for the lock and
+        // then starts legs with invented time.
+        // Deadline spent queueing (or inside the
+        // legs) answers the usable original —
+        // signed fallback included — or null for a
+        // placeholder, its row still tappable.
+        val lockWaitMs = remainingMs()
+        if (lockWaitMs <= 0L) {
+            return stripped(original)
+        }
+        // Only the lock WAIT is timed out, never
+        // the legs: cancelling a finished resolve
+        // at the deadline would throw its answer
+        // away for the fallback.
+        withTimeoutOrNull(lockWaitMs) {
+            variantMutex.lock()
+        } ?: return stripped(original)
+        return try {
+        val resolveLeftMs = remainingMs()
+        if (resolveLeftMs <= 0L) {
+            // Deadline spent in the mutex / drain
+            // join: the usable original (signed
+            // fallback included) or nothing — no
+            // leg invents time past the deadline.
+            return stripped(original)
         }
         val resolved = try {
             abandonable(
                 source.id,
-                budget.coerceAtLeast(1_000L),
+                resolveLeftMs,
                 "resolving variant ${video.videoTitle}",
                 manual = true,
                 countInCap = false
@@ -4382,14 +4716,19 @@ object ExtensionBridge {
         // Legacy shape (1.23.31): videoUrl "null"/
         // blank with getVideoUrl implemented — ask
         // it once on the tap, like other apps,
-        // instead of "unusable link shape".
+        // instead of "unusable link shape". Only
+        // the deadline's remainder (1.23.37): a
+        // resolve that spent the tap leaves the
+        // legacy leg nothing, never a fresh budget.
+        val legacyLeftMs = remainingMs()
         if (resolvedNormalized == null &&
-            original == null
+            original == null &&
+            legacyLeftMs > 0L
         ) {
             val legacyUrl = try {
                 abandonable(
                     source.id,
-                    (budget / 2).coerceAtLeast(1_000L),
+                    legacyLeftMs,
                     "legacy video url ${video.videoTitle}",
                     manual = true, countInCap = false
                 ) {
@@ -4415,7 +4754,11 @@ object ExtensionBridge {
                 )
             }
         }
-        when {
+        val merged = when {
+            // Fresh answer unusable: the original
+            // stands — for a signed initialized
+            // variant this is the signed fallback,
+            // never a null dressed as unusable.
             resolvedNormalized == null -> original
             original == null -> resolvedNormalized
             else -> VideoAbiCompat.carryVideoState(
@@ -4433,18 +4776,26 @@ object ExtensionBridge {
                         resolvedNormalized.subtitleTracks +
                             original.subtitleTracks
                         ).distinctBy {
-                            it.lang.trim().lowercase() +
-                                "|" + it.url
+                            normalizedTrackDedupeKey(
+                                it.lang, it.url,
+                                resolvedNormalized.videoUrl
+                            )
                         },
                     audioTracks = (
                         resolvedNormalized.audioTracks +
                             original.audioTracks
                         ).distinctBy {
-                            it.lang.trim().lowercase() +
-                                "|" + it.url
+                            normalizedTrackDedupeKey(
+                                it.lang, it.url,
+                                resolvedNormalized.videoUrl
+                            )
                         }
                 )
             )
+        }
+        stripped(merged)
+        } finally {
+            variantMutex.unlock()
         }
     }
 
@@ -4617,12 +4968,22 @@ object ExtensionBridge {
             }
         }
         noteOutcomeVariants(key, hoster, outcome)
+        // Placeholder-only donor answer (review):
+        // variants kept for their tap, nothing
+        // playable, no failure verdict — pending/
+        // deferred, never FAILED, never READY.
+        val placeholderOnly = isPlaceholderOnlyOutcome(
+            outcome.videos.isEmpty(),
+            outcome.pendingVariants.isEmpty(),
+            outcome.dropped.isEmpty()
+        )
         val state = when {
             outcome.videos.isNotEmpty() ->
                 ManualPickState.PLAYABLE
             outcome.errors.any {
                 SourceRateGate.isRateLimited(it)
             } -> ManualPickState.RATE_LIMITED
+            placeholderOnly -> ManualPickState.NOT_TRIED
             outcome.deadlineDeferred ->
                 ManualPickState.DEADLINE_DEFERRED
             isAbandonRefusalOutcome(outcome.errors) ->
@@ -4716,8 +5077,26 @@ object ExtensionBridge {
                 }
             }
             ManualPickState.DEADLINE_DEFERRED,
-            ManualPickState.NOT_TRIED ->
+            ManualPickState.NOT_TRIED -> {
+                // Placeholder-only: deferredOnly +
+                // NOT_TRIED ledger (never demoting
+                // the playing slot), variants stay
+                // tappable, no park, no door.
+                if (placeholderOnly) {
+                    pending.deferredOnlyKeys +=
+                        hosterKey(hoster)
+                }
                 pending.restoreFront(hoster)
+                if (placeholderOnly &&
+                    pending.ledger.stateOf(exactSlot) !=
+                    StreamWalkPolicy.SlotState.PLAYING
+                ) {
+                    pending.markSlot(
+                        hoster,
+                        StreamWalkPolicy.SlotState.NOT_TRIED
+                    )
+                }
+            }
             ManualPickState.STALE -> Unit
         }
         val rewritten = if (
@@ -4985,11 +5364,47 @@ object ExtensionBridge {
             }
             return null
         }
+        // Placeholder-only (review): variants kept
+        // for their tap, nothing playable, no
+        // failure verdict — pending/deferred on
+        // the self-test road too, never FAILED.
+        val placeholderOnly = isPlaceholderOnlyOutcome(
+            outcome.videos.isEmpty(),
+            outcome.pendingVariants.isEmpty(),
+            outcome.dropped.isEmpty()
+        )
         if (outcome.videos.isEmpty()) {
             taken?.let {
                 noteOutcomeVariants(key, it, outcome)
             }
-            if (isAbandonRefusalOutcome(outcome.errors)) {
+            if (placeholderOnly) {
+                taken?.let {
+                    pending.deferredOnlyKeys +=
+                        hosterKey(it)
+                    pending.restoreFront(it)
+                    if (pending.ledger.stateOf(
+                            hosterKey(it)
+                        ) != StreamWalkPolicy
+                            .SlotState.PLAYING
+                    ) {
+                        pending.markSlot(
+                            it,
+                            StreamWalkPolicy
+                                .SlotState.NOT_TRIED
+                        )
+                    }
+                    // Rotate behind the untried
+                    // servers: the self-test walk
+                    // asks the NEXT server next,
+                    // never this placeholder again
+                    // in a loop, and it stays
+                    // pending/tappable throughout.
+                    pending.remove(it)
+                    pending.addPending(listOf(it))
+                }
+            } else if (
+                isAbandonRefusalOutcome(outcome.errors)
+            ) {
                 taken?.let { pending.restoreFront(it) }
             } else {
                 // Self-test road keeps markFailed even
@@ -5055,9 +5470,12 @@ object ExtensionBridge {
                 key, source, episode,
                 HosterOutcome(
                     outcome.hosterName, rewritten,
-                    // No dropped row beside a success:
-                    // one slot, one state.
-                    if (outcome.videos.isEmpty()) {
+                    // No dropped row beside a success
+                    // or a placeholder-only pending
+                    // answer: one slot, one state.
+                    if (outcome.videos.isEmpty() &&
+                        !placeholderOnly
+                    ) {
                         outcome.dropped
                     } else {
                         emptyList()
@@ -7546,13 +7964,36 @@ object ExtensionBridge {
             // count, merge the rest back.
             val expansion = expandHighestPlaylist(
                 hoster.hosterName, usable,
-                System.currentTimeMillis() +
-                    minOf(6_000L, remainingMs()
-                        .coerceAtLeast(0L))
+                // Strip reserve (review): expansion
+                // stops short of the candidate
+                // deadline so the strip below keeps
+                // its slice of it.
+                minOf(
+                    System.currentTimeMillis() +
+                        minOf(6_000L, remainingMs()
+                            .coerceAtLeast(0L)),
+                    preStripDeadlineMs(
+                        System.currentTimeMillis(),
+                        startedAt + budgetMs
+                    )
+                )
             )
             return HosterOutcome(
                 hoster.hosterName,
-                expansion.videos,
+                // Verified in-stream audio stripped
+                // on the details road too (every
+                // road, 1.23.37): a stated master +
+                // its own rendition must never reach
+                // Quality as a split merge. Bounded
+                // by this candidate's own deadline,
+                // playlist cache shared with the
+                // expansion above, signed masters
+                // never fetched. Track RECOVERY
+                // stays deferred off this road.
+                stripVerifiedInStreamAudio(
+                    expansion.videos,
+                    startedAt + budgetMs
+                ),
                 emptyList(),
                 if (expansion.rateLimited) {
                     listOf(HttpException(429))
@@ -7617,6 +8058,23 @@ object ExtensionBridge {
                         (video.resolution ?: 720) -
                             PlaybackSettings
                                 .cachedPreferredQuality
+                    ),
+                    // Representative choice sees
+                    // initialized ONLY for a usable
+                    // unsigned address (review): an
+                    // initialized placeholder or
+                    // signed address passes false —
+                    // it cannot play as stated, so
+                    // it never wins the tie-break
+                    // over a ready variant.
+                    initialized = representativeInitialized(
+                        video.initialized,
+                        normalizeUrlForPlayback(
+                            video.videoUrl, hosterBase
+                        ) ?: normalizeUrlForPlayback(
+                            video.videoUrl,
+                            sourceBaseOf(source)
+                        )
                     )
                 )
             },
@@ -7760,14 +8218,21 @@ object ExtensionBridge {
                     }
                 }
             if (source !is AnimeHttpSource ||
-                v.initialized
+                (v.initialized &&
+                    normalizedVideo(v) != null)
             ) {
-                // Already initialized means the extension
-                // already finished this video: its link,
-                // headers and tracks are final and it is
-                // never resolved again. Asking again is
-                // the extra round trip that lost working
-                // links (and time) on ready servers.
+                // Already initialized WITH a usable
+                // address means the extension already
+                // finished this video: its link,
+                // headers and tracks are final and it
+                // is never resolved again. Asking
+                // again is the extra round trip that
+                // lost working links (and time) on
+                // ready servers. An initialized
+                // PLACEHOLDER (no usable address)
+                // falls through and must resolve
+                // (1.23.37) — initialized never
+                // strands a representative.
                 if (!StreamWalkPolicy
                         .isBlankPlaceholderUrl(v.videoUrl)
                 ) {
@@ -8135,18 +8600,24 @@ object ExtensionBridge {
             "resolve",
             serverLabel = hosterDisplayName(hoster)
         )
-        // Speculative post-processing (track recovery
-        // / verified in-stream-audio strip) is SKIPPED
-        // on the Play hot path: first playback never
-        // waits for playlist archaeology. It runs only
-        // on an explicit road — a hand tap resolving
-        // all variants, Load-all, or Auto expansion —
-        // inside the shared post deadline. A playing
-        // link missing subtitles earns them through
-        // the explicit single-slot donor tap
+        // Split post-processing (1.23.37): track
+        // RECOVERY is speculative playlist
+        // archaeology and stays deferred off the
+        // Play hot path — it runs only on an
+        // explicit road (a hand tap resolving all
+        // variants, Load-all, or Auto expansion)
+        // inside the shared post deadline, and a
+        // playing link missing subtitles earns them
+        // through the explicit single-slot donor tap
         // (fetchSubtitleDonorManual), never a
-        // background drain.
-        val deferPostProcess = detailsOnly ||
+        // background drain. The verified in-stream
+        // -audio STRIP is not speculative: handing
+        // the player a master plus its own rendition
+        // is the split merge that breaks playback,
+        // so it runs on EVERY road below, inside
+        // the same shared deadline, signed masters
+        // never fetched.
+        val deferRecovery = detailsOnly ||
             (!expandAuto && !resolveAllVariants)
         // 1.23.32 ROOT FIX: expandAuto was never
         // true at any caller, so master expansion
@@ -8162,26 +8633,32 @@ object ExtensionBridge {
         // Expansion OFF the play road (1.23.35):
         // details fill / panel / explicit roads only,
         // never before first frame.
+        // Strip reserve (review): expansion and
+        // recovery stop short of the shared post
+        // deadline; the strip below keeps the
+        // reserved slice and always gets its try.
+        val preStripDeadline = preStripDeadlineMs(
+            System.currentTimeMillis(), postDeadline
+        )
         val expansion = if (out.isNotEmpty() &&
             (expandAuto || resolveAllVariants)
         ) {
-            val expandDeadline = postDeadline
             expandHighestPlaylist(
-                hoster.hosterName, out, expandDeadline
+                hoster.hosterName, out, preStripDeadline
             )
         } else {
             ExpansionOutcome(out, rateLimited = false)
         }
-        val processed = if (deferPostProcess) {
+        val recovered = if (deferRecovery) {
             expansion.videos
         } else {
-            stripVerifiedInStreamAudio(
-                recoverMissingTracks(
-                    expansion.videos, postDeadline
-                ),
-                postDeadline
+            recoverMissingTracks(
+                expansion.videos, preStripDeadline
             )
         }
+        val processed = stripVerifiedInStreamAudio(
+            recovered, postDeadline
+        )
         Diagnostics.noteAttemptStage("post")
         // A 429 met while parsing a master is a real
         // rate limit on this outcome: the drain stops
@@ -8326,6 +8803,19 @@ object ExtensionBridge {
         video: Video,
         timeoutMs: Long
     ): PlaylistFetch {
+        // Signed guard (1.23.37): a signed playlist
+        // is NEVER fetched by expansion / recovery /
+        // strip — probing it can burn a single-use
+        // link before the viewer's tap prepares it
+        // directly. No HTTP, no cache read or write;
+        // every caller keeps its stated row/track
+        // exactly as given.
+        if (StreamWalkPolicy.looksSignedUrl(
+                url.toString()
+            )
+        ) {
+            return PlaylistFetch(null)
+        }
         val cacheKey = playlistIdentity(url.toString(), video)
         playlistTextCache[cacheKey]?.let { (atMs, text) ->
             if (System.currentTimeMillis() - atMs <
@@ -8715,8 +9205,17 @@ object ExtensionBridge {
                         recovered: List<eu.kanade.tachiyomi
                             .animesource.model.Track>
                     ) = (stated + recovered).distinctBy {
-                        it.lang.trim().lowercase() +
-                            "|" + it.url
+                        // Normalized dedupe (1.23.37):
+                        // one rendition stated relative
+                        // / host-cased / default-port
+                        // and recovered absolute is ONE
+                        // track, never two rows; the
+                        // stated copy (first) wins and
+                        // its URL rides byte-exact.
+                        normalizedTrackDedupeKey(
+                            it.lang, it.url,
+                            video.videoUrl
+                        )
                     }
                     VideoAbiCompat.carryVideoState(video, video.copy(
                         audioTracks = union(
@@ -8886,10 +9385,30 @@ object ExtensionBridge {
         hosterName: String,
         videos: List<Video>,
         budgetMs: Long = 6_000L
-    ): ExpansionOutcome = expandAutoRenditions(
-        hosterName, videos,
-        System.currentTimeMillis() + budgetMs
-    )
+    ): ExpansionOutcome {
+        val deadlineMs =
+            System.currentTimeMillis() + budgetMs
+        // Strip reserve (review): expansion stops
+        // short of the budget; the strip below
+        // keeps its slice of the same deadline.
+        val expanded = expandAutoRenditions(
+            hosterName, videos,
+            preStripDeadlineMs(
+                System.currentTimeMillis(), deadlineMs
+            )
+        )
+        // Verified in-stream audio stripped on
+        // this road too (every road, 1.23.37),
+        // inside the same budget; the playlist
+        // cache is shared with expansion and a
+        // signed master is never fetched.
+        return ExpansionOutcome(
+            stripVerifiedInStreamAudio(
+                expanded.videos, deadlineMs
+            ),
+            rateLimited = expanded.rateLimited
+        )
+    }
 
     /**
      * All qualities of every master in [videos]: a
