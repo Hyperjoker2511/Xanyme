@@ -1,26 +1,24 @@
 package com.xanyme.app.data
 
 /**
- * App-host stream walk policy (1.22.44 architecture update).
- *
+ * App-host stream walk policy.
  * Pure logic, no Android: domain grouping, failure class,
  * Sub/Dub non-crossing and the budget arithmetic live here
  * so fixture tests can drive them without a device.
- *
  * Domain identity — honest limits. The extension API's
  * Hoster model carries NO domain key (hosterUrl, hosterName,
  * videoList, internalData, lazy only), and installed
  * extensions do not send one, so the host groups by the
  * evidence it actually has:
- *   1. the host of hosterUrl (or of a carried video URL),
- *      www. stripped;
- *   2. plus the server-family tokens left in hosterName
- *      after type / language / quality words are removed,
- *   3. plus the stated language token(s) and the stated
- *      Sub/Dub side: root|family|language|side. Abyss
- *      Hindi and Abyss Japanese are different groups, and
- *      Sub and Dub of one provider are different groups —
- *      one side/language failing never skips the other.
+ * 1. the host of hosterUrl (or of a carried video URL),
+ * www. stripped;
+ * 2. plus the server-family tokens left in hosterName
+ * after type / language / quality words are removed,
+ * 3. plus the stated language token(s) and the stated
+ * Sub/Dub side: root|family|language|side. Abyss
+ * Hindi and Abyss Japanese are different groups, and
+ * Sub and Dub of one provider are different groups —
+ * one side/language failing never skips the other.
  * Such a source's same-side same-language qualities share
  * one group (every quality extracts through the same
  * road), while a source whose servers are named
@@ -35,18 +33,17 @@ package com.xanyme.app.data
  * pending for Quality/manual pick, it is never deleted.
  * The reverse (one domain, many names) can under-group;
  * the walk then pays at most one extra bounded attempt.
- */
 object StreamWalkPolicy {
 
     // ---- Budgets that fit inside each other ----
-    // 1.23.29 shortened auto walk (owner proof:
+    // shortened auto walk (check:
     // AniSnatch ~43s spinner, AnimeX ~12s): list 8s +
     // first 12s + later 10s inside a ~35s total; a slow
     // server cuts to pending sooner instead of holding
     // the spinner, and stays tappable with the FULL
     // manual budget below. Nested, no inversion:
-    //   manual walk total 35 < bridge 38 < player 39
-    //     < resolve total 60 (title 20 + attempt 39).
+    // manual walk total 35 < bridge 38 < player 39
+    // < resolve total 60 (title 20 + attempt 39).
     // Background / self-test probe budgets stay short:
     // list 8s, first 10s, later 8s, walk 24s, nested
     // walk 24 < bridge 27 < player 28 < resolve 60.
@@ -63,7 +60,7 @@ object StreamWalkPolicy {
     const val RESOLVE_SHARE_MS = 8_000L
     const val RESOLVE_SHARE_BACKGROUND_MS = 5_000L
     /** Manual extraction walk (after the list): 12+10+5
-     *  inside the ~35s total (1.23.29 shortened walk). */
+     * inside the ~35s total. */
     const val WALK_MANUAL_MS = 20_000L
     /** Manual total deadline incl. the 8s list. */
     const val WALK_EXTENDED_MS = StreamEngine.MANUAL_DEADLINE_MS
@@ -73,11 +70,11 @@ object StreamWalkPolicy {
     const val PLAYER_VIDEO_ATTEMPT_MS = 20_000L
     const val PLAYER_VIDEO_ATTEMPT_BACKGROUND_MS = 28_000L
     /** Per-server budget on the manual Quality surface
-     *  (drain + hand pick of a pending server). */
+     * (drain + hand pick of a pending server). */
     const val REMAINING_HOSTER_MS = 15_000L
     const val MANUAL_PENDING_MS = 15_000L
-    // One hand pick, ONE total budget (1.23.20 owner
-    // proof: tap OkCDN -> Loading -> back to Try, no
+    // One hand pick, ONE total budget (user
+    // check: tap OkCDN -> Loading -> back to Try, no
     // play). The pick road used to stack three clocks
     // that did not fit inside each other: join an
     // already-running extraction for 18s, cancel it,
@@ -93,22 +90,22 @@ object StreamWalkPolicy {
     // proxy/prepare overhead. Every leg reads these
     // constants; no leg invents its own number.
     const val PENDING_DRAIN_JOIN_MS = 5_000L
-    // One 20s tap clock (1.23.35): join + extraction
+    // One 20s tap clock: join + extraction
     // + prepare-to-first-frame all inside it.
     const val MANUAL_PENDING_TOTAL_MS = 20_000L
     const val ATTEMPT_CLOCK_MS = 20_000L
     /** Typed road origin: only Play/Tap strikes
-     *  health; details/load-all/self-test never do,
-     *  timeout never does. Pure. */
+     * health; details/load-all/self-test never do,
+     * timeout never does. Pure. */
     enum class RoadOrigin { PLAY, TAP, DETAILS, LOAD_ALL, SELF_TEST, DOWNLOAD }
     /** The viewer's own road (play walk / explicit
-     *  tap): only this origin may strike health or
-     *  the source breaker as a manual origin. A
-     *  raced outcome keeps its CREATOR's origin —
-     *  a details/load-all answer a tap merely
-     *  joined never strikes as a tap, and a tap
-     *  answer load-all joined never loses its
-     *  strike to the joiner. Pure. */
+     * tap): only this origin may strike health or
+     * the source breaker as a manual origin. A
+     * raced outcome keeps its CREATOR's origin —
+     * a details/load-all answer a tap merely
+     * joined never strikes as a tap, and a tap
+     * answer load-all joined never loses its
+     * strike to the joiner. Pure. */
     fun originManual(origin: RoadOrigin): Boolean =
         origin == RoadOrigin.PLAY ||
             origin == RoadOrigin.TAP
@@ -116,43 +113,43 @@ object StreamWalkPolicy {
         !timedOut && !rateLimited &&
             originManual(origin)
     /** May this origin park a DROPPED row beside
-     *  its answer? Play/tap/self-test answers park
-     *  their failure honestly; a details/load-all
-     *  listing miss parks nothing dropped — the
-     *  server stays a tappable pending row, even
-     *  when a tap joins that raced outcome and
-     *  reads the failure itself. Pure. */
+     * its answer? Play/tap/self-test answers park
+     * their failure honestly; a details/load-all
+     * listing miss parks nothing dropped — the
+     * server stays a tappable pending row, even
+     * when a tap joins that raced outcome and
+     * reads the failure itself. Pure. */
     fun parkDroppedAllowed(origin: RoadOrigin): Boolean =
-        // Actual origin only (1.23.38): a dropped
+        // Actual origin only: a dropped
         // row is a failed mark; only the viewer's
         // Play/Tap may park it. Details, load-all,
         // self-test and download failures leave the
         // server tappable pending, never failed.
         originManual(origin)
     /** Remaining on the one attempt clock; a leg gets
-     *  min(cap, remaining), never a floor past it. */
+     * min(cap, remaining), never a floor past it. */
     fun attemptRemainingMs(startedAtMs: Long, nowMs: Long): Long =
         (ATTEMPT_CLOCK_MS - (nowMs - startedAtMs)).coerceAtLeast(0L)
     fun attemptLegMs(capMs: Long, startedAtMs: Long, nowMs: Long): Long =
         minOf(capMs, attemptRemainingMs(startedAtMs, nowMs))
     /** Same-source pending charged to the spent
-     *  attempt: skipped when the clock is spent. */
+     * attempt: skipped when the clock is spent. */
     fun sameSourcePendingDue(elapsedMs: Long): Boolean =
         elapsedMs < ATTEMPT_CLOCK_MS - 3_000L
 
     /** Budget left for a pick's OWN extraction after
-     *  time already spent joining a shared extraction
-     *  that was cancelled by its owner / stopping the
-     *  drain. Never a fresh full budget stacked behind
-     *  the join: the total above bounds the whole tap.
-     *  Below 3s there is no honest try left — the
-     *  caller answers plainly and the row stays
-     *  tappable for a fresh explicit tap. Pure. */
+     * time already spent joining a shared extraction
+     * that was cancelled by its user / stopping the
+     * drain. Never a fresh full budget stacked behind
+     * the join: the total above bounds the whole tap.
+     * Below 3s there is no honest try left — the
+     * caller answers plainly and the row stays
+     * tappable for a fresh explicit tap. Pure. */
     fun manualPendingOwnBudgetMs(
         elapsedMs: Long,
         // One total Load-all join (<=5s) is NOT charged
         // against the tapped server's extraction budget
-        // or its floor (1.23.29): stopping Load-all is
+        // or its floor: stopping Load-all is
         // our housekeeping, not this server answering.
         loadAllJoinMs: Long = 0L
     ): Long {
@@ -169,16 +166,16 @@ object StreamWalkPolicy {
     }
 
     /** Which pending set belongs to THIS player
-     *  (1.23.20): the serving identity once a load
-     *  landed; else the latest MANUAL resolve's set
-     *  (published by the bridge while the walk runs —
-     *  serving identity only arrives on success, so
-     *  during loading and after failure it is still
-     *  unknown and every pending row/tap keyed on it
-     *  was dead); else the set for this episode URL;
-     *  else a single live set. A stale set from
-     *  another episode is never guessed at when
-     *  several are live. Pure. */
+     * : the serving identity once a load
+     * landed; else the latest MANUAL resolve's set
+     * (published by the bridge while the walk runs —
+     * serving identity only arrives on success, so
+     * during loading and after failure it is still
+     * unknown and every pending row/tap keyed on it
+     * was dead); else the set for this episode URL;
+     * else a single live set. A stale set from
+     * another episode is never guessed at when
+     * several are live. Pure. */
     fun pendingIdentityKey(
         pendingKeys: Set<String>,
         servingKey: String,
@@ -223,7 +220,7 @@ object StreamWalkPolicy {
         ) {
             return serving
         }
-        // 1.23.36 identity stamp, no wildcard: a lone
+        // identity stamp, no wildcard: a lone
         // live set is NOT adopted. It may be stale from
         // another anime/episode (Naruto/Ep1 class).
         // Only serving/manual/episode identity above
@@ -241,16 +238,16 @@ object StreamWalkPolicy {
     // spent — playback never waits for it.
     const val POST_PROCESS_RESERVE_MS = 1_500L
     /** Patch B (final-week proof): ONE shared deadline
-     *  for ALL post-processing of one hoster outcome —
-     *  auto-rendition expansion, track recovery and the
-     *  verified in-stream audio strip together get 3.5s
-     *  total, never 3.5s each serially. The candidate
-     *  budget still bounds it from outside. */
+     * for ALL post-processing of one hoster outcome —
+     * auto-rendition expansion, track recovery and the
+     * verified in-stream audio strip together get 3.5s
+     * total, never 3.5s each serially. The candidate
+     * budget still bounds it from outside. */
     const val POST_PROCESS_TOTAL_MS = 3_500L
 
     /** The shared post-processing deadline: 3.5s from
-     *  when post-processing starts, or the candidate
-     *  deadline when that comes first. */
+     * when post-processing starts, or the candidate
+     * deadline when that comes first. */
     fun postProcessDeadlineMs(
         postProcessStartedAtMs: Long,
         candidateDeadlineMs: Long
@@ -276,12 +273,12 @@ object StreamWalkPolicy {
         else RESOLVE_SHARE_BACKGROUND_MS
 
     /** Resolve room reserved BEFORE extraction
-     *  (1.23.27): a slow extractor may not eat the
-     *  whole candidate and leave resolve ~1.5s to
-     *  hard-fail in. Extraction is bounded to the
-     *  candidate minus this reserve; the reserve is
-     *  part of the candidate, never borrowed from a
-     *  sibling. */
+     * : a slow extractor may not eat the
+     * whole candidate and leave resolve ~1.5s to
+     * hard-fail in. Extraction is bounded to the
+     * candidate minus this reserve; the reserve is
+     * part of the candidate, never borrowed from a
+     * sibling. */
     const val RESOLVE_RESERVE_MS = 2_500L
     const val RESOLVE_RESERVE_BACKGROUND_MS = 3_000L
 
@@ -290,12 +287,12 @@ object StreamWalkPolicy {
         else RESOLVE_RESERVE_BACKGROUND_MS
 
     /** Bounded draw BEYOND a spent candidate
-     *  (1.23.27): when extraction still overran
-     *  (repaired-link retry, carried list landing
-     *  late), the first resolve may draw at most
-     *  this much past the candidate bound, serially,
-     *  once per hoster in total — never an open-ended
-     *  extension and never parallel. */
+     * : when extraction still overran
+     * (repaired-link retry, carried list landing
+     * late), the first resolve may draw at most
+     * this much past the candidate bound, serially,
+     * once per hoster in total — never an open-ended
+     * extension and never parallel. */
     const val RESOLVE_OVERDRAW_MAX_MS = 0L
     const val RESOLVE_OVERDRAW_MAX_BACKGROUND_MS =
         0L
@@ -305,7 +302,7 @@ object StreamWalkPolicy {
         else RESOLVE_OVERDRAW_MAX_BACKGROUND_MS
 
     /**
-     * Resolve share for one video (1.23.27): the
+     * Resolve share for one video: the
      * usual cap (8s manual / 5s background), drawn
      * from candidate-remaining PLUS the bounded
      * overdraw still unused for this hoster. A
@@ -314,7 +311,6 @@ object StreamWalkPolicy {
      * total past-the-bound draw across every variant
      * of the hoster never exceeds the overdraw cap.
      * Pure.
-     */
     fun candidateResolveShareMs(
         manual: Boolean,
         candidateRemainingMs: Long,
@@ -331,8 +327,8 @@ object StreamWalkPolicy {
     }
 
     /** Overdraw one resolve actually consumed: the
-     *  part of its elapsed time that ran past what
-     *  the candidate still held when it started. */
+     * part of its elapsed time that ran past what
+     * the candidate still held when it started. */
     fun resolveOverdrawConsumedMs(
         candidateRemainingAtStartMs: Long,
         resolveElapsedMs: Long
@@ -348,7 +344,6 @@ object StreamWalkPolicy {
      * already landed. The caller then lets stated
      * links ride and defers the rest
      * (deadlineDeferred, never failed). Pure.
-     */
     fun resolveSweepDue(
         playRoad: Boolean,
         playable: Boolean,
@@ -360,13 +355,13 @@ object StreamWalkPolicy {
     ) <= 0L || (playRoad && playable)
 
     /** Extraction leg inside a candidate budget
-     *  (1.23.27): the resolve reserve is ALWAYS
-     *  held back before extraction starts (a lazy
-     *  hoster's videos may still need resolveVideo),
-     *  and the post-processing reserve rides inside
-     *  it when post-processing will run. A tiny
-     *  candidate still gets a 1s extraction floor;
-     *  the bounded overdraw then covers resolve. */
+     * : the resolve reserve is ALWAYS
+     * held back before extraction starts (a lazy
+     * hoster's videos may still need resolveVideo),
+     * and the post-processing reserve rides inside
+     * it when post-processing will run. A tiny
+     * candidate still gets a 1s extraction floor;
+     * the bounded overdraw then covers resolve. */
     fun extractionLegMs(
         candidateBudgetMs: Long,
         postProcessWillRun: Boolean,
@@ -387,11 +382,11 @@ object StreamWalkPolicy {
     )).coerceAtLeast(1_000L)
 
     /** What one resolveVideo answer means for the
-     *  original link (1.23.27): a usable original is
-     *  NEVER hard-failed away — not when resolve
-     *  throws, answers nothing, answers an unusable
-     *  address, or answers ERROR. Only a usable
-     *  resolved link replaces it. Pure. */
+     * original link: a usable original is
+     * NEVER hard-failed away — not when resolve
+     * throws, answers nothing, answers an unusable
+     * address, or answers ERROR. Only a usable
+     * resolved link replaces it. Pure. */
     enum class ResolveChoice {
         RESOLVED, ORIGINAL, FAILED
     }
@@ -408,9 +403,9 @@ object StreamWalkPolicy {
     }
 
     /** Nested remaining (1.22.46): a sequential leg
-     *  gets the cap or what the TOTAL deadline still
-     *  holds AT ITS START — never the remaining
-     *  computed before an earlier leg ran. */
+     * gets the cap or what the TOTAL deadline still
+     * holds AT ITS START — never the remaining
+     * computed before an earlier leg ran. */
     fun nestedLegMs(
         capMs: Long, totalMs: Long, elapsedMs: Long
     ): Long = minOf(capMs, totalMs - elapsedMs)
@@ -421,7 +416,7 @@ object StreamWalkPolicy {
     // closing the panel stops the drain.
     const val DRAIN_TOTAL_MS = 60_000L
     const val DRAIN_MAX_HOSTERS = 8
-    // Whole-resolve deadline across sources (1.22.54
+    // Whole-resolve deadline across sources (
     // Patch 1): manual 90s — picked source keeps its
     // full manual room (title 20 + attempt 64 = 84
     // nested inside 90), alternatives share only the
@@ -458,12 +453,12 @@ object StreamWalkPolicy {
     // short per-source cap.
     const val MATCHER_FANOUT_CONCURRENCY = 3
     const val MATCHER_FANOUT_TIMEOUT_MS = 20_000L
-    // Pending drain rounds behind playback (1.23.18):
+    // Pending drain rounds behind playback:
     // each round keeps the 60s/8 pacing bounds and rounds
     // CONTINUE until pending is empty or the episode/
     // source changes — no round cap hides the rest.
     // The auto drain must not compete with the opening
-    // buffer (1.23.21 proof: drain at extraction+8s while
+    // buffer (check: drain at extraction+8s while
     // the first 1080p segments were still filling). It
     // starts early only on a real first-frame signal with
     // buffered-ahead media ([drainAutoStartDue], fed by
@@ -472,18 +467,18 @@ object StreamWalkPolicy {
     // (the viewer's hand) still expedites at once.
     const val DRAIN_AUTO_DELAY_MS = 15_000L
     /** Buffered-ahead media that proves playback is
-     *  stable enough for the behind-playback drain. */
+     * stable enough for the behind-playback drain. */
     const val DRAIN_MIN_BUFFERED_AHEAD_MS = 5_000L
     /** Even with a first frame, the auto drain waits
-     *  this long after the resolve so prepare/first
-     *  segments never share the road with it. */
+     * this long after the resolve so prepare/first
+     * segments never share the road with it. */
     const val DRAIN_AUTO_MIN_DELAY_MS = 3_000L
 
     /** May the behind-playback auto drain start?
-     *  Manual Quality-open always may. Otherwise a
-     *  first frame WITH buffered-ahead media releases
-     *  it early; no signal at all falls back to the
-     *  longer [DRAIN_AUTO_DELAY_MS]. Pure. */
+     * Manual Quality-open always may. Otherwise a
+     * first frame WITH buffered-ahead media releases
+     * it early; no signal at all falls back to the
+     * longer [DRAIN_AUTO_DELAY_MS]. Pure. */
     fun drainAutoStartDue(
         elapsedSinceResolveMs: Long,
         firstFrameSeen: Boolean,
@@ -498,10 +493,10 @@ object StreamWalkPolicy {
     // re-arms a background road from a timer.
 
     /** First-frame watchdog (switch black ~20s in the
-     *  1.23.21 proof): nothing advancing for this long
-     *  after prepare is a stuck switch, not buffering
-     *  patience. The player owns the timer; the number
-     *  and the due rule live here so every face agrees. */
+     * check): nothing advancing for this long
+     * after prepare is a stuck switch, not buffering
+     * patience. The player owns the timer; the number
+     * and the due rule live here so every face agrees. */
     const val FIRST_FRAME_WATCHDOG_MS = 10_000L
 
     fun firstFrameWatchdogDue(
@@ -511,11 +506,11 @@ object StreamWalkPolicy {
         elapsedMs >= FIRST_FRAME_WATCHDOG_MS
 
     /** Failover order rank (lower leads): picked first,
-     *  then last-working (most recent stream success),
-     *  then health, then registration order — never
-     *  package alphabet. Pure: caller supplies facts.
-     *  healthRank: 0 ready/working, 1 unknown/testing,
-     *  2 failed/failing, 3 breaker-open. */
+     * then last-working (most recent stream success),
+     * then health, then registration order — never
+     * package alphabet. Pure: caller supplies facts.
+     * healthRank: 0 ready/working, 1 unknown/testing,
+     * 2 failed/failing, 3 breaker-open. */
     fun failoverOrder(
         picked: List<Boolean>,
         lastSuccessAtMs: List<Long>,
@@ -539,8 +534,8 @@ object StreamWalkPolicy {
     )
 
     /** Latency EMA step (pure): first sample seeds, then
-     *  3:1 smoothing so one slow resolve never brands a
-     *  source. */
+     * 3:1 smoothing so one slow resolve never brands a
+     * source. */
     fun latencyEma(previousMs: Long?, sampleMs: Long): Long {
         val sample = sampleMs.coerceIn(0L, 120_000L)
         return if (previousMs == null) {
@@ -551,11 +546,11 @@ object StreamWalkPolicy {
     }
 
     /** Mirror fallback may replay a failing read only
-     *  while it cannot double a slow failure past the
-     *  candidate deadline: enough deadline remains and
-     *  the first try did not already burn more than
-     *  what is left. No deadline known: only a fast
-     *  failure may replay. */
+     * while it cannot double a slow failure past the
+     * candidate deadline: enough deadline remains and
+     * the first try did not already burn more than
+     * what is left. No deadline known: only a fast
+     * failure may replay. */
     fun mirrorFallbackAllowed(
         elapsedMs: Long, remainingMs: Long?
     ): Boolean = if (remainingMs == null) {
@@ -566,13 +561,13 @@ object StreamWalkPolicy {
 
     // ---- Universal link typing (no format dead ends) ----
     /** What a handed link declares itself to be.
-     *  UNKNOWN keeps the player's sniff / same-server
-     *  typed retry; it is never a dead end by itself. */
+     * UNKNOWN keeps the player's sniff / same-server
+     * typed retry; it is never a dead end by itself. */
     enum class LinkKind { HLS, DASH, SS, PROGRESSIVE, UNKNOWN }
 
     /**
      * Link kind from the address's own evidence —
-     * path AND query, whole tokens: .m3u8/.mpd/.ism
+     * path AND query, whole tokens:.m3u8/.mpd/.ism
      * anywhere declared, type/format/mime hints,
      * /hls/ /dash/ segments, and the disguised
      * playlist shapes sources really hand over: a
@@ -583,7 +578,6 @@ object StreamWalkPolicy {
      * less / blob / escaped / relative shapes are
      * sanitized before this reads them; the tokens
      * are read the same either way. Pure.
-     */
     fun linkKind(url: String): LinkKind {
         val u = url.trim().lowercase()
             .replace("\\/", "/")
@@ -626,7 +620,7 @@ object StreamWalkPolicy {
                 path.contains(".ism/manifest") ||
                 path.contains(".isml/manifest") ||
                 hint("smoothstreaming") -> LinkKind.SS
-            // Disguised playlist: .txt/.text video link
+            // Disguised playlist:.txt/.text video link
             // is playlist text, never a container.
             path.endsWith(".txt") ||
                 path.endsWith(".text") ||
@@ -646,19 +640,19 @@ object StreamWalkPolicy {
     }
 
     /** Playlist-like address (master/variant/.txt/
-     *  extension-less declared HLS/DASH): expansion
-     *  and track recovery may read it; the fetch
-     *  itself verifies playlist text before acting. */
+     * extension-less declared HLS/DASH): expansion
+     * and track recovery may read it; the fetch
+     * itself verifies playlist text before acting. */
     fun isPlaylistLike(url: String): Boolean =
         linkKind(url) in setOf(
             LinkKind.HLS, LinkKind.DASH, LinkKind.SS
         )
 
     /** Signed-looking URL (1.23.36): token/signature/
-     *  expiry query keys. Probing/expanding it in
-     *  details/background can burn a single-use link
-     *  before tap; stated rows show, tap prepares
-     *  directly. Plain CDN URLs unaffected. Pure. */
+     * expiry query keys. Probing/expanding it in
+     * details/background can burn a single-use link
+     * before tap; stated rows show, tap prepares
+     * directly. Plain CDN URLs unaffected. Pure. */
     fun looksSignedUrl(url: String): Boolean {
         val q = url.substringAfter('?', "")
             .substringBefore('#')
@@ -678,7 +672,7 @@ object StreamWalkPolicy {
 
     /**
      * Union of separate audio/subtitle tracks across
-     * extraction and resolve (owner gate: no
+     * extraction and resolve (user gate: no
      * classification drops a track): resolved tracks
      * first, then every original track the resolve
      * did not restate — a resolveVideo answer that
@@ -687,7 +681,6 @@ object StreamWalkPolicy {
      * Identity is language + address; same-language
      * alternates at different addresses both stay.
      * Pure, on (lang, url) pairs.
-     */
     fun mergeTrackPairs(
         resolved: List<Pair<String, String>>,
         original: List<Pair<String, String>>
@@ -709,7 +702,6 @@ object StreamWalkPolicy {
      * addresses), event, budget, elapsed, caps,
      * breaker wait, health rank, plain outcome.
      * Bounded words, no path/query/secret. Pure.
-     */
     fun walkRecordLine(
         sourceName: String,
         serverLabel: String,
@@ -747,7 +739,7 @@ object StreamWalkPolicy {
     }
 
     /** Per-attempt Diagnostics line (source/stage/ms/
-     *  outcome), bounded words, no URLs/secrets. */
+     * outcome), bounded words, no URLs/secrets. */
     fun attemptTimingLine(
         sourceName: String, stage: String,
         elapsedMs: Long, outcome: String
@@ -757,12 +749,12 @@ object StreamWalkPolicy {
             outcome.take(80)
 
     /** Stated stream type of a server/video name, or ""
-     *  when the name states none. A generic "Sub" is
-     *  its OWN type ("sub", 1.23.25), never silently
-     *  read as soft-sub: same-named Sub / Soft / Dub
-     *  twins are different servers and must stay
-     *  tellable apart. Ordering + non-crossing only;
-     *  the player's parse stays display truth. */
+     * when the name states none. A generic "Sub" is
+     * its OWN type ("sub", ), never silently
+     * read as soft-sub: same-named Sub / Soft / Dub
+     * twins are different servers and must stay
+     * tellable apart. Ordering + non-crossing only;
+     * the player's parse stays display truth. */
     fun statedType(text: String): String {
         // Whole words only: "Dubai", "Hardcore",
         // "Softly", "Subaru" state nothing. Bare
@@ -807,7 +799,6 @@ object StreamWalkPolicy {
      * an opaque pipe id ("slug|1|sub|vid" — extension
      * data, not an address) state nothing. The host
      * itself is never evidence. Pure.
-     */
     fun statedTypeFromHosterUrl(hosterUrl: String): String {
         val raw = hosterUrl.trim().lowercase()
         if (raw.isBlank() || raw == "no_hoster_list" ||
@@ -882,7 +873,7 @@ object StreamWalkPolicy {
 
     /**
      * Opaque extension data is NEVER parsed for a
-     * type (1.23.27): internalData / memo are the
+     * type: internalData / memo are the
      * extension's own private state (AnimeX-style
      * ids, tokens, JSON whose keys mean whatever
      * that extension meant) — mining "type=dub" out
@@ -893,7 +884,6 @@ object StreamWalkPolicy {
      * comes only from the hoster name and carried
      * video titles. Kept as a named door so no
      * caller re-invents the mining. Pure.
-     */
     fun statedTypeFromKeyedText(text: String): String = ""
 
     /**
@@ -903,9 +893,8 @@ object StreamWalkPolicy {
      * NAME ("Vid [Working]"), else a non-idle
      * hoster status name. internalData / memo are
      * opaque extension state and are never parsed
-     * for status either (1.23.27). Nothing is
+     * for status either. Nothing is
      * invented from silence. Pure.
-     */
     fun hosterStatusText(
         hosterName: String,
         internalData: String = "",
@@ -942,21 +931,21 @@ object StreamWalkPolicy {
     }
 
     /** Stated type of one hoster: evidence ONLY from
-     *  whole words in the hoster NAME, its stated
-     *  status text, carried video titles, carried
-     *  subtitle/audio track labels (separate subtitle
-     *  tracks are soft-sub evidence; an audio label
-     *  stating dub is dub evidence), and strict
-     *  whole-segment hoster-URL tokens/query (see
-     *  [statedTypeFromHosterUrl]). internalData / memo
-     *  are opaque extension state and are NEVER
-     *  parsed — the parameters stay so callers pass
-     *  facts in one shape, and are deliberately
-     *  unread. The name wins when it states a type;
-     *  otherwise every other evidence source votes,
-     *  both sides voting reads "multi" (neutral), and
-     *  a specific soft/hard outranks generic sub on
-     *  the same side. */
+     * whole words in the hoster NAME, its stated
+     * status text, carried video titles, carried
+     * subtitle/audio track labels (separate subtitle
+     * tracks are soft-sub evidence; an audio label
+     * stating dub is dub evidence), and strict
+     * whole-segment hoster-URL tokens/query (see
+     * [statedTypeFromHosterUrl]). internalData / memo
+     * are opaque extension state and are NEVER
+     * parsed — the parameters stay so callers pass
+     * facts in one shape, and are deliberately
+     * unread. The name wins when it states a type;
+     * otherwise every other evidence source votes,
+     * both sides voting reads "multi" (neutral), and
+     * a specific soft/hard outranks generic sub on
+     * the same side. */
     fun statedTypeOf(
         hosterName: String,
         videoTitles: List<String> = emptyList(),
@@ -995,11 +984,11 @@ object StreamWalkPolicy {
     }
 
     /** Canonical language for a name token or a viewer
-     *  preference value ("Hindi", "hin", "hi" all read
-     *  "hindi"), or "" when the token names no known
-     *  language. Two-letter codes are accepted only as a
-     *  whole preference value, never inside a server name
-     *  (a name token "hi" is not evidence). */
+     * preference value ("Hindi", "hin", "hi" all read
+     * "hindi"), or "" when the token names no known
+     * language. Two-letter codes are accepted only as a
+     * whole preference value, never inside a server name
+     * (a name token "hi" is not evidence). */
     private val LANGUAGE_TOKENS = mapOf(
         "hindi" to "hindi", "hin" to "hindi",
         "english" to "english", "eng" to "english",
@@ -1034,16 +1023,16 @@ object StreamWalkPolicy {
     )
 
     /** Two-letter codes that ARE a plain language when a
-     *  server states one as its own token (AniDB's ja/en
-     *  hosters): Japanese/English/Korean/Chinese audio is
-     *  first-class, never an unread code the walk, the
-     *  pending rows and Quality grouping cannot see. The
-     *  wider code table stays preference-only — tokens
-     *  like "de"/"es"/"ta" are ordinary words inside
-     *  other languages' server names and must not invent
-     *  a language there. "hi" is handled in
-     *  [statedLanguages]: Hindi only when no other
-     *  language is named, else hearing-impaired. */
+     * server states one as its own token (AniDB's ja/en
+     * hosters): Japanese/English/Korean/Chinese audio is
+     * first-class, never an unread code the walk, the
+     * pending rows and Quality grouping cannot see. The
+     * wider code table stays preference-only — tokens
+     * like "de"/"es"/"ta" are ordinary words inside
+     * other languages' server names and must not invent
+     * a language there. "hi" is handled in
+     * [statedLanguages]: Hindi only when no other
+     * language is named, else hearing-impaired. */
     private val NAME_CODE_TOKENS = mapOf(
         "ja" to "japanese", "en" to "english",
         "ko" to "korean", "zh" to "chinese"
@@ -1067,10 +1056,10 @@ object StreamWalkPolicy {
     )
 
     /** Every language a text states, canonical, sorted
-     *  (a multi-audio row states several). Bare ja/en/
-     *  ko/zh server tokens state their language plainly;
-     *  "hi" states Hindi only beside no other language
-     *  ("English HI" is hearing-impaired, not Hindi). */
+     * (a multi-audio row states several). Bare ja/en/
+     * ko/zh server tokens state their language plainly;
+     * "hi" states Hindi only beside no other language
+     * ("English HI" is hearing-impaired, not Hindi). */
     fun statedLanguages(text: String): List<String> {
         val tokens = text.lowercase()
             .split(Regex("[^a-z]+"))
@@ -1087,8 +1076,8 @@ object StreamWalkPolicy {
     }
 
     /** First language a text states, by position
-     *  ("English Hindi Dub" states English first),
-     *  canonical, or "" when it states none. */
+     * ("English Hindi Dub" states English first),
+     * canonical, or "" when it states none. */
     fun firstStatedLanguage(text: String): String {
         val tokens = text.lowercase()
             .split(Regex("[^a-z]+"))
@@ -1101,7 +1090,7 @@ object StreamWalkPolicy {
     }
 
     /** Plain display name of a canonical language
-     *  ("japanese" -> "Japanese"); "" stays "". */
+     * ("japanese" -> "Japanese"); "" stays "". */
     fun plainLanguageName(canonical: String): String =
         canonical.trim().lowercase()
             .replaceFirstChar { it.uppercase() }
@@ -1116,7 +1105,6 @@ object StreamWalkPolicy {
      * nothing at all is stated. A language is never
      * invented and a code is never left for the viewer
      * to decode.
-     */
     fun hosterDisplayLabel(
         hosterName: String,
         videoTitles: List<String> = emptyList(),
@@ -1180,11 +1168,11 @@ object StreamWalkPolicy {
     }
 
     /** Typed hoster identity from the source's own facts
-     *  (1.23.18): name as stated (blank/no-hoster-list
-     *  reads unstated), plain display label, first stated
-     *  language (name, then carried titles, then explicit
-     *  internal data — plain words, never a code), stated
-     *  type. Nothing is invented from silence. Pure. */
+     * : name as stated (blank/no-hoster-list
+     * reads unstated), plain display label, first stated
+     * language (name, then carried titles, then explicit
+     * internal data — plain words, never a code), stated
+     * type. Nothing is invented from silence. Pure. */
     fun hosterIdentity(
         hosterName: String,
         videoTitles: List<String> = emptyList(),
@@ -1223,7 +1211,6 @@ object StreamWalkPolicy {
      * identity — stable across refreshes, so a shown row
      * never renames under the viewer. Aligned with the
      * input; a repeated identity keeps its first label.
-     */
     fun uniqueHosterLabels(
         identities: List<String>,
         labels: List<String>,
@@ -1269,12 +1256,12 @@ object StreamWalkPolicy {
     }
 
 
-    // ---- Server health memory (1.23.16, row 634) ----
+    // ---- Server health memory ----
     /** What this device remembers about one server of one
-     *  source: last playable answer, last failure, and the
-     *  current failure streak. Ordering only — a dead
-     *  server goes last but stays visible and tappable,
-     *  and a hand pick never consults this rank. */
+     * source: last playable answer, last failure, and the
+     * current failure streak. Ordering only — a dead
+     * server goes last but stays visible and tappable,
+     * and a hand pick never consults this rank. */
     data class ServerHealthMemory(
         val lastSuccessMs: Long = 0L,
         val lastFailMs: Long = 0L,
@@ -1290,9 +1277,9 @@ object StreamWalkPolicy {
     }
 
     /** 0 remembered-working, 1 unknown/stale, 2 known-dead.
-     *  Working proof holds a week; dead proof decays in
-     *  6 hours (a fixed server earns its place back), and
-     *  one fresh failure after a success is not yet dead. */
+     * Working check holds a week; dead check decays in
+     * 6 hours (a fixed server earns its place back), and
+     * one fresh failure after a success is not yet dead. */
     fun serverHealthRank(
         memory: ServerHealthMemory?,
         nowMs: Long
@@ -1316,7 +1303,7 @@ object StreamWalkPolicy {
     }
 
     /** Timeout-shaped failure: slow, not dead. Health
-     *  memory never strikes for these (fresh-review P2). */
+     * memory never strikes for these (fresh-review P2). */
     fun isTimeoutFailure(error: Throwable): Boolean {
         var cur: Throwable? = error
         while (cur != null) {
@@ -1343,35 +1330,34 @@ object StreamWalkPolicy {
     // fixed index slots, stable extension order, same
     // host serial, 429 stops launching. ----
     /** Manual play road concurrency: enough to load all
-     *  servers fast, small enough for a weak box and a
-     *  source's rate gate. Background/probe stays serial. */
+     * servers fast, small enough for a weak box and a
+     * source's rate gate. Background/probe stays serial. */
     const val PARALLEL_HOSTERS_MANUAL = 3
     const val PARALLEL_HOSTERS_DRAIN = 2
     /** Brief wait for an in-flight preferred/remembered
-     *  server before selecting a faster non-preferred
-     *  success (early select ONCE, never re-sort live).
-     *  Only a CHOSEN/remembered server earns this full
-     *  grace; an extension-preferred flag or a plain
-     *  in-flight sibling gets [FAST_GRACE_MS] — first
-     *  success plays, the rest arrive through the drain
-     *  (1.23.21 slow-loading proof). */
+     * server before selecting a faster non-preferred
+     * success (early select ONCE, never re-sort live).
+     * Only a CHOSEN/remembered server earns this full
+     * grace; an extension-preferred flag or a plain
+     * in-flight sibling gets [FAST_GRACE_MS] — first
+     * success plays, the rest arrive through the drain
     const val PREFERRED_GRACE_MS = 1_200L
     const val FAST_GRACE_MS = 300L
     /** Brief collect of already-in-flight successes after
-     *  the selecting success, so Quality is complete
-     *  without holding first playback hostage. Same
-     *  chosen/remembered rule as the grace. */
+     * the selecting success, so Quality is complete
+     * without holding first playback hostage. Same
+     * chosen/remembered rule as the grace. */
     const val INFLIGHT_COLLECT_MS = 800L
 
     /** Grace before selecting a faster success while
-     *  another server is still in flight. Pure. */
+     * another server is still in flight. Pure. */
     fun graceMs(chosenOrRememberedInFlight: Boolean): Long = 0L
     // Serial walk, first playable exits at once: no
     // grace wait for a sibling that was never opened
     // in parallel.
 
     /** Collect window for in-flight successes after the
-     *  selecting success. Pure. */
+     * selecting success. Pure. */
     fun collectMs(chosenOrRememberedInFlight: Boolean): Long = 0L
 
     /**
@@ -1387,7 +1373,6 @@ object StreamWalkPolicy {
      * on the road: subtitles are the point of that
      * server. The drain road itself never defers.
      * Pure.
-     */
     fun postProcessDeferrable(
         statedType: String,
         representativeHasSubtitles: Boolean,
@@ -1404,15 +1389,15 @@ object StreamWalkPolicy {
     }
 
     /** Play road serial only: one server at a time
-     *  while finding what plays. The separate
-     *  details fill (1.23.30) runs after playback
-     *  starts under [detailsConcurrency] +
-     *  [DetailsScheduler] (per-host 1, 429 stops
-     *  all); it never rides this cap. */
+     * while finding what plays. The separate
+     * details fill runs after playback
+     * starts under [detailsConcurrency] +
+     * [DetailsScheduler] (per-host 1, 429 stops
+     * all); it never rides this cap. */
     fun parallelHosterCap(manual: Boolean, drain: Boolean): Int = 1
 
     /** Adaptive tier cap: weak safe default, powerful
-     *  unlocks heavier parallel; background stays 1. */
+     * unlocks heavier parallel; background stays 1. */
     fun parallelHosterCap(
         manual: Boolean,
         drain: Boolean,
@@ -1430,7 +1415,6 @@ object StreamWalkPolicy {
      * [perRootCap]. Either way rounds continue until
      * pending is empty — complete drain, no server
      * hidden behind a round cap. Pure.
-     */
     fun drainHosterCap(
         manualOpen: Boolean,
         weak: Boolean,
@@ -1454,7 +1438,6 @@ object StreamWalkPolicy {
      * slug|ep|type|provider — no slash, or a pipe
      * shape) is NOT source-root evidence: its road
      * stays exactly as it was. Pure.
-     */
     fun isSourceRootHoster(
         sourceBaseUrl: String?,
         hosterUrl: String,
@@ -1489,8 +1472,8 @@ object StreamWalkPolicy {
     }
 
     /** Source-root segment for a serial key: the
-     *  source base root, or the hoster/carried root
-     *  when the base states none. Pure. */
+     * source base root, or the hoster/carried root
+     * when the base states none. Pure. */
     fun sourceRootOf(
         sourceBaseUrl: String?,
         hosterUrl: String,
@@ -1513,7 +1496,6 @@ object StreamWalkPolicy {
      * for the extension's own fetch, never an address
      * the host may resolve, serialise by host, or
      * print raw. Pure.
-     */
     fun isOpaqueHosterId(hosterUrl: String): Boolean {
         val raw = hosterUrl.trim()
         if (raw.isBlank() || raw == "no_hoster_list") {
@@ -1531,28 +1513,28 @@ object StreamWalkPolicy {
     }
 
     /** Parallel-launch serial key. Three roads:
-     *  1. SOURCE-ROOT hosters (generic or same-family
-     *     on the source's own domain): distinct
-     *     identity per server, parallel under the
-     *     per-root cap (weak 2 / strong 2 /
-     *     powerful 3) — never one serial lane.
-     *  2. EXTERNAL hosters: same family + language +
-     *     Sub/Dub side serialises (one embed road, no
-     *     hammering; AniDB Japanese and English are
-     *     different lanes and may run together under
-     *     the per-root cap); generic/language-only
-     *     external names share one serial lane per
-     *     host — no family evidence to tell apart.
-     *  3. Opaque hoster ids (AnimeX slug|ep|type|
-     *     provider, no host stated) keep a STABLE
-     *     serial shape — root|family|language|side,
-     *     the domain-key shape — whether or not
-     *     carried videos state a host and whether or
-     *     not the name is generic. The raw opaque id
-     *     (pipes and all) never rides the key, and
-     *     the lane never flips shape between the
-     *     lazy and carried states of one hoster.
-     *     Pure. */
+     * 1. SOURCE-ROOT hosters (generic or same-family
+     * on the source's own domain): distinct
+     * identity per server, parallel under the
+     * per-root cap (weak 2 / strong 2 /
+     * powerful 3) — never one serial lane.
+     * 2. EXTERNAL hosters: same family + language +
+     * Sub/Dub side serialises (one embed road, no
+     * hammering; AniDB Japanese and English are
+     * different lanes and may run together under
+     * the per-root cap); generic/language-only
+     * external names share one serial lane per
+     * host — no family evidence to tell apart.
+     * 3. Opaque hoster ids (AnimeX slug|ep|type|
+     * provider, no host stated) keep a STABLE
+     * serial shape — root|family|language|side,
+     * the domain-key shape — whether or not
+     * carried videos state a host and whether or
+     * not the name is generic. The raw opaque id
+     * (pipes and all) never rides the key, and
+     * the lane never flips shape between the
+     * lazy and carried states of one hoster.
+     * Pure. */
     fun hostSerialKey(
         domainKey: String,
         hosterUrl: String,
@@ -1641,25 +1623,25 @@ object StreamWalkPolicy {
     }
 
     /** Root segment of a serial key (per-root cap and
-     *  same-host 429 cancellation read this). Opaque
-     *  domain keys root at their first segment. */
+     * same-host 429 cancellation read this). Opaque
+     * domain keys root at their first segment. */
     fun serialRootOf(serialKey: String): String =
         serialKey.substringBefore('|')
 
     /** Per-host-root parallel cap (1.23.18): weak 2,
-     *  strong 2, powerful 3 — different family/language/
-     *  side on one root may run together, never a flood. */
+     * strong 2, powerful 3 — different family/language/
+     * side on one root may run together, never a flood. */
     fun perRootCap(weak: Boolean, powerful: Boolean): Int = 1
 
     /** Guarded hedge (1.23.18): strong/powerful MANUAL
-     *  only, one extra same-domain candidate after ~7s
-     *  with no success yet, never on weak, never after a
-     *  429. Pure decision; the walk wires it. */
+     * only, one extra same-domain candidate after ~7s
+     * with no success yet, never on weak, never after a
+     * 429. Pure decision; the walk wires it. */
     const val HEDGE_DELAY_MS = 0L
 
     /** Never: hedging opens an unselected server
-     *  beside the selected one. Serial tap-to-load
-     *  only. Kept as a named door. */
+     * beside the selected one. Serial tap-to-load
+     * only. Kept as a named door. */
     fun hedgeAllowed(
         manual: Boolean,
         weak: Boolean,
@@ -1670,7 +1652,7 @@ object StreamWalkPolicy {
     ): Boolean = false
 
     /**
-     * Which launchable candidate may hedge (gate P1-6):
+     * Which launchable candidate may hedge:
      * the hedge is ONE extra candidate on a root that is
      * already extracting, but it must still obey every
      * serial rule the normal batch obeys — a DISTINCT
@@ -1684,7 +1666,6 @@ object StreamWalkPolicy {
      * not "stuck for 7 s". Strong/powerful manual only
      * ([hedgeAllowed]: never weak, never background,
      * never after a 429, once).
-     *
      * SOURCE-ROOT exception (AniSnatch collapse): a
      * candidate in [sourceRootIndices] is a distinct
      * embed behind the source's own site, so after
@@ -1693,7 +1674,6 @@ object StreamWalkPolicy {
      * exactly one extra, still bounded, still never
      * weak/429/background. External embed lanes keep
      * every serial rule above. Pure.
-     */
     fun hedgeCandidateIndex(
         candidateIndices: List<Int>,
         serialKeyOf: (Int) -> String,
@@ -1713,12 +1693,11 @@ object StreamWalkPolicy {
 
     /**
      * Same-host in-flight indices a 429 may cancel
-     * (gate P1-1): only work still RUNNING on the
+     * : only work still RUNNING on the
      * limited root. A sibling that already completed —
      * a success landed in the same done list, later in
      * iteration order than the 429 — is never cancelled
      * or discarded; it collects and is kept. Pure.
-     */
     fun rateLimitCancelIndices(
         inFlightRoots: Map<Int, String>,
         completedIndices: Set<Int>,
@@ -1732,7 +1711,7 @@ object StreamWalkPolicy {
 
     /**
      * Stable slot identity of one listed server
-     * (1.23.27): the ORIGINAL list index plus an
+     * : the ORIGINAL list index plus an
      * unparsed fingerprint of name + address +
      * opaque internalData/memo carried whole.
      * Twins identical in every stated fact still
@@ -1745,7 +1724,6 @@ object StreamWalkPolicy {
      * The bridge additionally pins the slot to the
      * hoster OBJECT at list time, so later mutation
      * of the object cannot rename its slot. Pure.
-     */
     fun hosterPendingKey(
         hosterName: String,
         hosterUrl: String,
@@ -1766,19 +1744,19 @@ object StreamWalkPolicy {
     }
 
     /** One listed server slot's state, held BESIDE
-     *  the extension object (1.23.27) — never
-     *  written onto it. Writing status=ERROR onto
-     *  the extension's hoster poisoned every later
-     *  reuse of that object (the walk then skipped
-     *  a server only WE had failed). */
+     * the extension object — never
+     * written onto it. Writing status=ERROR onto
+     * the extension's hoster poisoned every later
+     * reuse of that object (the walk then skipped
+     * a server only WE had failed). */
     enum class SlotState {
         NOT_TRIED, LOADING, FAILED, READY, PLAYING
     }
 
     /** Slot accounting for one episode's server
-     *  list: every listed slot is in exactly one
-     *  bucket, so listed always equals
-     *  ready + notTried + failed + playing. */
+     * list: every listed slot is in exactly one
+     * bucket, so listed always equals
+     * ready + notTried + failed + playing. */
     data class SlotAccounting(
         val listed: Int = 0,
         val ready: Int = 0,
@@ -1805,12 +1783,11 @@ object StreamWalkPolicy {
 
     /**
      * Ledger of listed slots and their states
-     * (1.23.27). Registering the same slot twice
+     * . Registering the same slot twice
      * never double-counts it; a state move replaces
      * the slot's one bucket, so accounting stays
      * balanced by construction and twins (distinct
      * slot ids) each count once. Pure, thread-safe.
-     */
     class SlotLedger {
         private val states =
             java.util.concurrent.ConcurrentHashMap<
@@ -1818,8 +1795,8 @@ object StreamWalkPolicy {
         private val lock = Any()
 
         /** List a slot if new; an already-listed
-         *  slot keeps its current state. Registering
-         *  as PLAYING demotes any other playing slot. */
+         * slot keeps its current state. Registering
+         * as PLAYING demotes any other playing slot. */
         fun register(
             slotId: String,
             state: SlotState = SlotState.NOT_TRIED
@@ -1835,9 +1812,9 @@ object StreamWalkPolicy {
         }
 
         /** Move a listed slot to [state] (listing
-         *  it first when unknown). PLAYING always
-         *  routes through [markPlaying] so two slots
-         *  can never both count as playing. */
+         * it first when unknown). PLAYING always
+         * routes through [markPlaying] so two slots
+         * can never both count as playing. */
         fun mark(slotId: String, state: SlotState) {
             if (slotId.isBlank()) return
             if (state == SlotState.PLAYING) {
@@ -1848,9 +1825,9 @@ object StreamWalkPolicy {
         }
 
         /** This slot is THE playing one: every other
-         *  PLAYING slot demotes to READY (it answered
-         *  and stays pickable), so playing <= 1 by
-         *  construction, however many roads mark. */
+         * PLAYING slot demotes to READY (it answered
+         * and stays pickable), so playing <= 1 by
+         * construction, however many roads mark. */
         fun markPlaying(slotId: String) {
             if (slotId.isBlank()) return
             synchronized(lock) {
@@ -1870,10 +1847,10 @@ object StreamWalkPolicy {
         }
 
         /** Back to not-tried after a cancel / 429 /
-         *  deadline restore — unless the slot is
-         *  already ready/playing and only its
-         *  deferred variants are pending, in which
-         *  case it keeps counting once as ready. */
+         * deadline restore — unless the slot is
+         * already ready/playing and only its
+         * deferred variants are pending, in which
+         * case it keeps counting once as ready. */
         fun restore(slotId: String, deferredOnly: Boolean) {
             if (slotId.isBlank()) return
             synchronized(lock) {
@@ -1923,40 +1900,40 @@ object StreamWalkPolicy {
             }
     }
 
-    /** Details-fill concurrency (1.23.30, owner
-     *  rule superseding tap-only): every listed
-     *  server's DETAILS (quality/type/audio/
-     *  subtitle facts) fill in the background like
-     *  other apps, bounded small — weak 1, normal
-     *  2, powerful 3 max — and only the watched
-     *  server ever plays fully. Pure. */
+    /** Details-fill concurrency (1.23.30, user
+     * rule superseding tap-only): every listed
+     * server's DETAILS (quality/type/audio/
+     * subtitle facts) fill in the background like
+     * other apps, bounded small — weak 1, normal
+     * 2, powerful 3 max — and only the watched
+     * server ever plays fully. Pure. */
     fun detailsConcurrency(
         weak: Boolean, powerful: Boolean
     ): Int = when {
-        // 1.23.35: details never compete with the
+        // : details never compete with the
         // watched stream — weak/normal 1, powerful 2.
         powerful && !weak -> 2
         else -> 1
     }
     /** Default buffered-ahead threshold for the
-     *  details fill: the Standard/Generous shape.
-     *  A caller on the Light buffer preset (15s min
-     *  / 30s max) passes its preset threshold —
-     *  requiring 30s ahead there meant the fill
-     *  effectively never launched early. */
+     * details fill: the Standard/Generous shape.
+     * A caller on the Light buffer preset (15s min
+     * / 30s max) passes its preset threshold —
+     * requiring 30s ahead there meant the fill
+     * effectively never launched early. */
     const val DETAILS_FILL_BUFFERED_MS = 30_000L
 
     /** Details fill launches only with a real buffer,
-     *  never on first frame: [bufferedThresholdMs]
-     *  ahead (the viewer's buffer-preset threshold;
-     *  default keeps the old 30s for existing
-     *  callers), or halfway through the episode
-     *  WITH a minimum buffer still ahead
-     *  ([DRAIN_MIN_BUFFERED_AHEAD_MS], capped by the
-     *  threshold itself). Halfway alone is not
-     *  enough: at halfway with an empty buffer the
-     *  fill would compete with a rebuffering stream
-     *  — exactly what the gate exists to prevent. */
+     * never on first frame: [bufferedThresholdMs]
+     * ahead (the viewer's buffer-preset threshold;
+     * default keeps the old 30s for existing
+     * callers), or halfway through the episode
+     * WITH a minimum buffer still ahead
+     * ([DRAIN_MIN_BUFFERED_AHEAD_MS], capped by the
+     * threshold itself). Halfway alone is not
+     * enough: at halfway with an empty buffer the
+     * fill would compete with a rebuffering stream
+     * — exactly what the gate exists to prevent. */
     fun detailsFillDue(
         bufferedAheadMs: Long,
         positionMs: Long,
@@ -1974,13 +1951,13 @@ object StreamWalkPolicy {
     }
 
     /** Same-source failover bound (1.23.30):
-     *  before other sources, at most this many
-     *  untried same-source servers are tried,
-     *  serially; a 429 stops the walk at once. */
+     * before other sources, at most this many
+     * untried same-source servers are tried,
+     * serially; a 429 stops the walk at once. */
     const val SAME_SOURCE_FAILOVER_MAX = 3
 
     /**
-     * Details-fill scheduler (1.23.30): hands out
+     * Details-fill scheduler: hands out
      * listed slots under a small concurrency cap
      * with at most ONE in flight per host lane
      * (the stated hoster host, else the source
@@ -1991,7 +1968,6 @@ object StreamWalkPolicy {
      * launches at once; cancel does the same.
      * Each slot is handed out exactly once, in
      * listed order subject to the host lane. Pure.
-     */
     class DetailsScheduler(
         slots: List<Pair<String, String>>,
         cap: Int
@@ -2013,9 +1989,9 @@ object StreamWalkPolicy {
         @Volatile var paused: Boolean = false
 
         /** Next slot allowed to launch now, or
-         *  null when capped, host-blocked, paused
-         *  or stopped. A host-blocked head never
-         *  blocks a later slot on a free lane. */
+         * null when capped, host-blocked, paused
+         * or stopped. A host-blocked head never
+         * blocks a later slot on a free lane. */
         @Synchronized
         fun tryAcquire(): String? {
             if (stopped || paused ||
@@ -2034,8 +2010,8 @@ object StreamWalkPolicy {
         }
 
         /** One slot finished. A 429 stops every
-         *  further launch; slots already in flight
-         *  still release normally. */
+         * further launch; slots already in flight
+         * still release normally. */
         @Synchronized
         fun release(slotId: String, rateLimited: Boolean) {
             running.remove(slotId)
@@ -2064,13 +2040,13 @@ object StreamWalkPolicy {
     }
 
     /** Manual-tap breaker wait (1.23.27): ONLY a
-     *  429 that this exact slot or its host
-     *  actually met may refuse the viewer's tap,
-     *  with a plain wait. A source-wide breaker
-     *  from another server/host never refuses an
-     *  untouched server — the tap gets a fresh
-     *  manual budget and asks exactly that server.
-     *  Pure. */
+     * 429 that this exact slot or its host
+     * actually met may refuse the viewer's tap,
+     * with a plain wait. A source-wide breaker
+     * from another server/host never refuses an
+     * untouched server — the tap gets a fresh
+     * manual budget and asks exactly that server.
+     * Pure. */
     fun manualTapWaitSeconds(
         slotRateLimitWaitSeconds: Long,
         hostRateLimitWaitSeconds: Long
@@ -2080,15 +2056,15 @@ object StreamWalkPolicy {
     )
 
     /** Identity-aware video key (gate P1-3): the
-     *  bridge dedupe key plus the hoster identity, so
-     *  Japanese and English choices sharing URL, title
-     *  and tracks never collapse or overwrite each
-     *  other in a registry, a parked set or a merge.
-     *  Pure. */
+     * bridge dedupe key plus the hoster identity, so
+     * Japanese and English choices sharing URL, title
+     * and tracks never collapse or overwrite each
+     * other in a registry, a parked set or a merge.
+     * Pure. */
     fun videoIdentityKey(
         dedupeKey: String,
         identityKey: String,
-        // Master+pin segment (1.23.37 review): Auto
+        // Master+pin segment: Auto
         // and a pinned height of one master can
         // share URL/title/tracks; the pin is part
         // of identity. Blank appends nothing, so
@@ -2098,13 +2074,13 @@ object StreamWalkPolicy {
         if (pinKey.isBlank()) "" else "|pin:" + pinKey
 
     /** Display label with its uniqueness suffixes
-     *  removed (gate P1-7): a trailing " (2)" copy
-     *  mark, " #456" stable mark or " · host" mark is
-     *  presentation, never identity — matching a
-     *  dropped row to its pending retry must not fail
-     *  because the two lists numbered the same server
-     *  differently. A language suffix ("· Japanese")
-     *  is identity and stays. Pure. */
+     * removed: a trailing " (2)" copy
+     * mark, " #456" stable mark or " · host" mark is
+     * presentation, never identity — matching a
+     * dropped row to its pending retry must not fail
+     * because the two lists numbered the same server
+     * differently. A language suffix ("· Japanese")
+     * is identity and stays. Pure. */
     fun stripServerDisplaySuffix(label: String): String {
         var out = label.trim()
         while (true) {
@@ -2125,19 +2101,19 @@ object StreamWalkPolicy {
     }
 
     /** Match key of one server row label (gate P1-7):
-     *  whole-name key (language included) of the label
-     *  with display suffixes stripped, so "AniDB (2)",
-     *  "AniDB #456" and "AniDB · cdn.example.com" are
-     *  the same server while Japanese and English rows
-     *  stay different. Pure. */
+     * whole-name key (language included) of the label
+     * with display suffixes stripped, so "AniDB (2)",
+     * "AniDB #456" and "AniDB · cdn.example.com" are
+     * the same server while Japanese and English rows
+     * stay different. Pure. */
     fun serverRowMatchKey(label: String): String =
         serverNameKey(stripServerDisplaySuffix(label))
 
     /** Language agreement for server-row identity:
-     *  stated languages must agree before one row may
-     *  hide or stand in for another. Both unstated
-     *  agrees; one side unstated never agrees with a
-     *  stated language. Pure. */
+     * stated languages must agree before one row may
+     * hide or stand in for another. Both unstated
+     * agrees; one side unstated never agrees with a
+     * stated language. Pure. */
     fun serverLanguagesAgree(
         a: String,
         b: String
@@ -2158,7 +2134,7 @@ object StreamWalkPolicy {
 
     /**
      * The pending label a dropped row's retry extracts
-     * (gate P1-7): matched by identity (match key +
+     * : matched by identity (match key +
      * language agreement), never by display suffix,
      * and the Nth duplicate dropped row resolves the
      * Nth matching pending row — two same-named failed
@@ -2166,7 +2142,6 @@ object StreamWalkPolicy {
      * instead of both pointing at the first, or at
      * nothing because "(2)" never equals "#456".
      * Null when no pending row is this server. Pure.
-     */
     fun droppedRetryPick(
         droppedLabels: List<String>,
         droppedIndex: Int,
@@ -2190,19 +2165,19 @@ object StreamWalkPolicy {
     }
 
     /** Manual 429 retry (gate P1-9): never on the
-     *  stream road — retrying that block re-runs the
-     *  WHOLE walk (server list + every extraction)
-     *  behind a rate limit. The stream road stops and
-     *  says plainly to wait. A manual catalog tap may
-     *  still retry once after the stated wait. Pure. */
+     * stream road — retrying that block re-runs the
+     * WHOLE walk (server list + every extraction)
+     * behind a rate limit. The stream road stops and
+     * says plainly to wait. A manual catalog tap may
+     * still retry once after the stated wait. Pure. */
     fun manualRateLimitRetryAllowed(
         streamRoad: Boolean
     ): Boolean = !streamRoad
 
     /** Next batch indices: earliest stable-order indices
-     *  not yet launched, at most [cap] in flight, never
-     *  two of the same serial key in one batch. Callers
-     *  pass [hostSerialKey] as the domain. Pure. */
+     * not yet launched, at most [cap] in flight, never
+     * two of the same serial key in one batch. Callers
+     * pass [hostSerialKey] as the domain. Pure. */
     fun parallelBatch(
         candidateIndices: List<Int>,
         domainOf: (Int) -> String,
@@ -2214,9 +2189,9 @@ object StreamWalkPolicy {
     )
 
     /** Tiered batch (1.23.18): [parallelBatch] plus the
-     *  per-host-root cap — in-flight roots count too, so
-     *  a root already at its cap launches nothing more
-     *  however many serial lanes it has free. Pure. */
+     * per-host-root cap — in-flight roots count too, so
+     * a root already at its cap launches nothing more
+     * however many serial lanes it has free. Pure. */
     fun parallelBatchTiered(
         candidateIndices: List<Int>,
         domainOf: (Int) -> String,
@@ -2237,11 +2212,11 @@ object StreamWalkPolicy {
     }
 
     /** Soft-subtitle donor rank for the Quality drain
-     *  (1.23.16, row 633): a server that can lend soft
-     *  subtitle files to the playing link drains before a
-     *  no-subtitle server, inside the same bounded drain
-     *  (no extra rounds, no extra hosters). Hard-sub and
-     *  Dub servers never count as donors. */
+     * : a server that can lend soft
+     * subtitle files to the playing link drains before a
+     * no-subtitle server, inside the same bounded drain
+     * (no extra rounds, no extra hosters). Hard-sub and
+     * Dub servers never count as donors. */
     fun softDonorRank(
         hosterName: String,
         videoTitles: List<String>,
@@ -2266,34 +2241,34 @@ object StreamWalkPolicy {
         }
     }
 
-    // ---- Resolve-preferred-only (1.23.16, row 635) ----
+    // ---- Resolve-preferred-only ----
     data class ResolveCandidate(
         val preferred: Boolean,
         val groupKey: String,
         val score: Int = 0,
         /** The source already finished this video
-         *  (link/headers/tracks final, no resolve
-         *  round trip). A tie-break only, after
-         *  [score]: an initialized variant at the
-         *  same score is the representative, because
-         *  it plays without burning a resolve share
-         *  or risking the link on a resolve the
-         *  source never asked for — but a higher-
-         *  scored uninitialized variant still wins,
-         *  so quality preference is never overridden
-         *  by readiness alone. Default false keeps
-         *  existing constructions compiling. */
+         * (link/headers/tracks final, no resolve
+         * round trip). A tie-break only, after
+         * [score]: an initialized variant at the
+         * same score is the representative, because
+         * it plays without burning a resolve share
+         * or risking the link on a resolve the
+         * source never asked for — but a higher-
+         * scored uninitialized variant still wins,
+         * so quality preference is never overridden
+         * by readiness alone. Default false keeps
+         * existing constructions compiling. */
         val initialized: Boolean = false
     )
 
     /** Which videos resolve NOW on the play road: the
-     *  preferred video and one representative per
-     *  type/language group (highest score in the
-     *  group, initialized breaking a score tie).
-     *  The other resolution variants defer to the Quality
-     *  drain instead of burning serial resolve shares
-     *  before first playback. Without deferral (drain /
-     *  hand pick) every video resolves. */
+     * preferred video and one representative per
+     * type/language group (highest score in the
+     * group, initialized breaking a score tie).
+     * The other resolution variants defer to the Quality
+     * drain instead of burning serial resolve shares
+     * before first playback. Without deferral (drain /
+     * hand pick) every video resolves. */
     fun resolveNowIndices(
         candidates: List<ResolveCandidate>,
         deferVariants: Boolean
@@ -2332,7 +2307,6 @@ object StreamWalkPolicy {
      * its failure text (Diagnostics keeps the full text;
      * the Quality/Server row says this). Never a raw
      * class name, never a bare "Error".
-     */
     fun failedPlainReason(detail: String): String {
         val text = detail.lowercase()
         val http = Regex(
@@ -2392,9 +2366,9 @@ object StreamWalkPolicy {
 
     // ---- Master-playlist qualities (all heights) ----
     /** Plain bitrate words for a rendition whose
-     *  height the master never stated: "2.5 Mbps" /
-     *  "800 kbps", rounded, never an invented height.
-     *  No bandwidth either reads honestly unstated. */
+     * height the master never stated: "2.5 Mbps" /
+     * "800 kbps", rounded, never an invented height.
+     * No bandwidth either reads honestly unstated. */
     fun masterBitrateLabel(bandwidth: Long): String =
         when {
             bandwidth >= 1_000_000L -> {
@@ -2413,18 +2387,18 @@ object StreamWalkPolicy {
         }
 
     /** One rendition a master playlist declares. [uri]
-     *  is evidence for Diagnostics/verification only —
-     *  playback NEVER uses it bare; a quality row plays
-     *  the master with its choice pinned, so separate
-     *  audio/subtitle renditions (EXT-X-MEDIA) and ABR
-     *  fallback survive every pick. [height] > 0 is a
-     *  stated height. [height] < 0 is the bandwidth-only
-     *  shape (no RESOLUTION stated): its magnitude is
-     *  the stated bitrate in kbps, kept distinct per
-     *  bitrate so downstream rows keyed by height never
-     *  collapse two bitrate choices into one — it is
-     *  NEVER a height and never labelled as one; the
-     *  row reads by [label] and pins by bandwidth. */
+     * is evidence for Diagnostics/verification only —
+     * playback NEVER uses it bare; a quality row plays
+     * the master with its choice pinned, so separate
+     * audio/subtitle renditions (EXT-X-MEDIA) and ABR
+     * fallback survive every pick. [height] > 0 is a
+     * stated height. [height] < 0 is the bandwidth-only
+     * shape (no RESOLUTION stated): its magnitude is
+     * the stated bitrate in kbps, kept distinct per
+     * bitrate so downstream rows keyed by height never
+     * collapse two bitrate choices into one — it is
+     * NEVER a height and never labelled as one; the
+     * row reads by [label] and pins by bandwidth. */
     data class MasterRendition(
         val height: Int,
         val bandwidth: Long,
@@ -2439,12 +2413,12 @@ object StreamWalkPolicy {
     }
 
     /** One quality choice of one server: a pinned
-     *  [height], a bandwidth-only row ([height] < 0,
-     *  magnitude = kbps, pinned by [bandwidth] and
-     *  labelled by bitrate), or Auto ([height] null,
-     *  adaptive). The UI renders these under their
-     *  server; the player pins the choice on the
-     *  master stream, never a bare variant URL. */
+     * [height], a bandwidth-only row ([height] < 0,
+     * magnitude = kbps, pinned by [bandwidth] and
+     * labelled by bitrate), or Auto ([height] null,
+     * adaptive). The UI renders these under their
+     * server; the player pins the choice on the
+     * master stream, never a bare variant URL. */
     data class MasterQualityRow(
         val height: Int?,
         val bandwidth: Long,
@@ -2465,10 +2439,10 @@ object StreamWalkPolicy {
     }
 
     /** EXT-X-STREAM-INF attributes as a map: spaces
-     *  around keys/values and quoted values are
-     *  accepted, and commas inside a quoted value
-     *  (CODECS="avc1…,mp4a…") never split an
-     *  attribute. Keys read upper-case. Pure. */
+     * around keys/values and quoted values are
+     * accepted, and commas inside a quoted value
+     * (CODECS="avc1…,mp4a…") never split an
+     * attribute. Keys read upper-case. Pure. */
     private fun masterAttributes(
         line: String
     ): Map<String, String> {
@@ -2517,7 +2491,6 @@ object StreamWalkPolicy {
      * rows. EXT-X-MEDIA renditions do NOT refuse the
      * parse: rows play master+pin, so those tracks
      * stay in-stream. Pure.
-     */
     fun parseMasterRenditions(
         text: String
     ): List<MasterRendition> {
@@ -2543,7 +2516,7 @@ object StreamWalkPolicy {
                     ?: attrs["AVERAGE-BANDWIDTH"]
                 )?.filter { it.isDigit() }
                 ?.toLongOrNull() ?: 0L
-            // 1.23.33 show-ALL: fact-less variant is
+            // show-ALL: fact-less variant is
             // still a real URI (may be the 720p) —
             // keep as height-0 row, never invent. (uri
             // read below; guard moved after uri.)
@@ -2561,7 +2534,7 @@ object StreamWalkPolicy {
                     .toInt())
             found += MasterRendition(height, bandwidth, uri)
         }
-        // 1.23.33: exact-duplicate collapse only.
+        // : exact-duplicate collapse only.
         // Same-height codec/bitrate/audio-group
         // variants are distinct choices, kept.
         val deduped = found.distinctBy {
@@ -2587,7 +2560,6 @@ object StreamWalkPolicy {
      * from a pin + Auto pair) and reads empty — the
      * stated row stands exactly as the source gave
      * it, whatever its label said. Pure.
-     */
     fun masterQualityRows(
         renditions: List<MasterRendition>
     ): List<MasterQualityRow> {
@@ -2633,7 +2605,6 @@ object StreamWalkPolicy {
      * never asked at all, and whether Unlock may be
      * offered. A 429 is the server's, says wait, and
      * NEVER earns Unlock or an automatic retry.
-     */
     data class FailedServerVerdict(
         val fault: ServerFault,
         val shortReason: String,
@@ -2654,7 +2625,6 @@ object StreamWalkPolicy {
      * browser check may earn Unlock). Unknown headers
      * on a 403 read ours-ish — we cannot prove we
      * asked correctly. Pure.
-     */
     fun classifyFailedServer(
         detail: String,
         httpStatus: Int? = null,
@@ -2797,7 +2767,6 @@ object StreamWalkPolicy {
      * and sorted. Two links differing only by stated
      * language (Japanese vs English audio on one URL) are
      * different choices and must both survive dedupe.
-     */
     fun videoLanguageSignature(
         title: String,
         subtitleLanguages: List<String>,
@@ -2819,7 +2788,7 @@ object StreamWalkPolicy {
     }
 
     /** Canonical form of a viewer language preference,
-     *  or "" for none/unknown. */
+     * or "" for none/unknown. */
     fun canonicalLanguage(preference: String?): String {
         val v = preference?.trim()?.lowercase().orEmpty()
         if (v.isBlank()) return ""
@@ -2828,9 +2797,9 @@ object StreamWalkPolicy {
     }
 
     /** Language segment of a domain key: the hoster
-     *  name's stated languages win; carried video titles
-     *  speak only when the name states none. "-" when
-     *  unstated, so the key shape never shifts. */
+     * name's stated languages win; carried video titles
+     * speak only when the name states none. "-" when
+     * unstated, so the key shape never shifts. */
     fun languageSegment(
         hosterName: String,
         videoTitles: List<String> = emptyList()
@@ -2844,12 +2813,12 @@ object StreamWalkPolicy {
     }
 
     /** Ordering rank of one hoster for the viewer's
-     *  preferred type/language (lower leads). Type rank
-     *  follows the settled shape (preferred side first,
-     *  unstated last); language rank 0 only when the
-     *  hoster states the preferred language. The caller
-     *  applies each rank only when it actually separates
-     *  the list, so source order survives otherwise. */
+     * preferred type/language (lower leads). Type rank
+     * follows the settled shape (preferred side first,
+     * unstated last); language rank 0 only when the
+     * hoster states the preferred language. The caller
+     * applies each rank only when it actually separates
+     * the list, so source order survives otherwise. */
     fun typeRank(statedType: String, preferredType: String?): Int =
         when (preferredType?.lowercase()) {
             // "multi" carries BOTH sides: it ranks
@@ -2890,9 +2859,9 @@ object StreamWalkPolicy {
     }
 
     /** The walk's primary type: the viewer's preference
-     *  when stated, never the first hoster's accident of
-     *  ordering. The first hoster's type is only the
-     *  fallback when no preference exists at all. */
+     * when stated, never the first hoster's accident of
+     * ordering. The first hoster's type is only the
+     * fallback when no preference exists at all. */
     fun primaryTypeOf(
         preferredType: String?,
         firstStatedType: String
@@ -2906,15 +2875,15 @@ object StreamWalkPolicy {
     }
 
     /** Identity of one playlist fetch for the shared
-     *  playlist cache (fresh-review P1): the FULL url —
-     *  query included, a signed/tokenised query is part
-     *  of which playlist answers — plus the exact
-     *  request-header identity (names case-folded,
-     *  order-free, values byte-exact). Same host+path
-     *  with a different query or different Referer /
-     *  Origin / User-Agent is a DIFFERENT playlist and
-     *  must never hit. Hashed, so signed queries and
-     *  header values are not kept as plain map keys. */
+     * playlist cache (fresh-review P1): the FULL url —
+     * query included, a signed/tokenised query is part
+     * of which playlist answers — plus the exact
+     * request-header identity (names case-folded,
+     * order-free, values byte-exact). Same host+path
+     * with a different query or different Referer /
+     * Origin / User-Agent is a DIFFERENT playlist and
+     * must never hit. Hashed, so signed queries and
+     * header values are not kept as plain map keys. */
     fun playlistCacheKey(
         fullUrl: String,
         headers: Iterable<Pair<String, String>>? = null
@@ -2942,18 +2911,18 @@ object StreamWalkPolicy {
     }
 
     /** Whole-name key of a server name for the viewer's
-     *  chosen-server match (Patch B + fresh-review
-     *  P2-1): type and quality words go ("Yuki" for the
-     *  "Yuki Sub 1080p" hoster), every other token stays,
-     *  copy indexes included ("Server 1" is not
-     *  "Server 2") — and LANGUAGE stays, canonicalised
-     *  ("hin" reads "hindi"): "Abyss Hindi" and "Abyss
-     *  Japanese" are different servers, and stripping
-     *  the language made a Hindi pick lead the Japanese
-     *  hoster. The stored intent name preserves its
-     *  title language to match (intentServerName).
-     *  Matching is exact on this key — never substring/
-     *  fuzzy, so "Yuki" cannot claim "Yukihime". */
+     * chosen-server match (Patch B + fresh-review
+     * P2-1): type and quality words go ("Yuki" for the
+     * "Yuki Sub 1080p" hoster), every other token stays,
+     * copy indexes included ("Server 1" is not
+     * "Server 2") — and LANGUAGE stays, canonicalised
+     * ("hin" reads "hindi"): "Abyss Hindi" and "Abyss
+     * Japanese" are different servers, and stripping
+     * the language made a Hindi pick lead the Japanese
+     * hoster. The stored intent name preserves its
+     * title language to match (intentServerName).
+     * Matching is exact on this key — never substring/
+     * fuzzy, so "Yuki" cannot claim "Yukihime". */
     fun serverNameKey(name: String): String {
         val drop = setOf(
             "hard", "soft", "sub", "subs", "subbed",
@@ -2982,8 +2951,8 @@ object StreamWalkPolicy {
     }
 
     /** Server-name key with the language tokens taken
-     *  back out — the base two language variants of one
-     *  server share ("abyss" for both Abyss rows). */
+     * back out — the base two language variants of one
+     * server share ("abyss" for both Abyss rows). */
     private fun serverBaseKey(name: String): String =
         serverNameKey(name).split(" ")
             .filter { it.isNotBlank() }
@@ -2991,29 +2960,28 @@ object StreamWalkPolicy {
             .joinToString(" ")
 
     /** Chosen-server rank (Patch B, lower leads): 0
-     *  only for an exact whole-name match with the
-     *  viewer's chosen server AND only when the
-     *  Sub/Dub type gate allows it — a chosen server
-     *  stating the OTHER side than the viewer's
-     *  preferred type is never promoted across the
-     *  gate (it stays pending for a manual Quality
-     *  pick, which never consults this rank). An
-     *  unstated-type chosen server may lead; no
-     *  chosen server, no promotion.
-     *
-     *  Language is part of the match (P2-1): the base
-     *  name must match AND the stated languages must
-     *  agree — a chosen "Abyss Hindi" leads only a
-     *  hoster stating Hindi (a multi-language hoster
-     *  stating Hindi among others counts), never the
-     *  Japanese or language-unstated Abyss. A legacy
-     *  chosen name with NO language ("Abyss", stored
-     *  before the language was preserved) leads only
-     *  a language-unstated hoster: promoting it over
-     *  either language variant would be guessing the
-     *  viewer's language, so type/language ordering
-     *  decides instead until the next manual pick
-     *  stores the language. */
+     * only for an exact whole-name match with the
+     * viewer's chosen server AND only when the
+     * Sub/Dub type gate allows it — a chosen server
+     * stating the OTHER side than the viewer's
+     * preferred type is never promoted across the
+     * gate (it stays pending for a manual Quality
+     * pick, which never consults this rank). An
+     * unstated-type chosen server may lead; no
+     * chosen server, no promotion.
+     * Language is part of the match (P2-1): the base
+     * name must match AND the stated languages must
+     * agree — a chosen "Abyss Hindi" leads only a
+     * hoster stating Hindi (a multi-language hoster
+     * stating Hindi among others counts), never the
+     * Japanese or language-unstated Abyss. A legacy
+     * chosen name with NO language ("Abyss", stored
+     * before the language was preserved) leads only
+     * a language-unstated hoster: promoting it over
+     * either language variant would be guessing the
+     * viewer's language, so type/language ordering
+     * decides instead until the next manual pick
+     * stores the language. */
     fun chosenServerRank(
         hosterName: String,
         statedType: String,
@@ -3061,7 +3029,7 @@ object StreamWalkPolicy {
         "italian", "russian", "indonesian", "thai",
         "vietnamese", "filipino", "tagalog", "turkish",
         "odia", "assamese", "ja", "en", "ko", "zh", "hi",
-        // 1.22.45: quality / mirror / generic words are
+        // : quality / mirror / generic words are
         // not a server family — FHD/HD/SD, Server 1/2 and
         // mirror names split one road into many groups.
         "fhd", "hd", "sd", "uhd", "4k", "2k", "mirror",
@@ -3077,7 +3045,7 @@ object StreamWalkPolicy {
     )
 
     /** Server-family tokens of a hoster name: what is
-     *  left after type, language and quality words go. */
+     * left after type, language and quality words go. */
     fun serverFamily(hosterName: String): String =
         hosterName.lowercase()
             .split(Regex("[^a-z0-9]+"))
@@ -3092,7 +3060,7 @@ object StreamWalkPolicy {
             .joinToString("-")
 
     /** Host of a URL as grouping evidence, or "" when the
-     *  URL carries none (blank, relative, placeholder). */
+     * URL carries none (blank, relative, placeholder). */
     fun urlHost(url: String): String {
         val v = url.trim()
         if (!v.contains("://")) return ""
@@ -3117,7 +3085,6 @@ object StreamWalkPolicy {
      * caller passes the hoster URL, or instance identity
      * when the URL is blank/placeholder), so unrelated
      * generic servers behind one site root each try.
-     */
     fun domainKey(
         sourceId: Long,
         hosterName: String,
@@ -3166,11 +3133,11 @@ object StreamWalkPolicy {
     }
 
     /** Generic-name key: quality words are not a
-     *  different server ("Server 1 FHD" == "Server 1
-     *  HD" at the same URL). The domain key still adds
-     *  the hoster's own URL/identity, so generic rows
-     *  at different addresses never collapse — Mirror 1
-     *  and Mirror 2 behind different embeds each try. */
+     * different server ("Server 1 FHD" == "Server 1
+     * HD" at the same URL). The domain key still adds
+     * the hoster's own URL/identity, so generic rows
+     * at different addresses never collapse — Mirror 1
+     * and Mirror 2 behind different embeds each try. */
     fun genericKey(hosterName: String): String {
         val quality = setOf(
             "fhd", "hd", "sd", "uhd", "4k", "2k"
@@ -3195,11 +3162,11 @@ object StreamWalkPolicy {
     }
 
     /** Registrable-ish host root: cdn./embed./www.
-     *  subdomains of one site are one road, not many
-     *  groups. Last two labels (three for co.uk-style
-     *  second levels). Honest limit: two different
-     *  services under one root with one family name
-     *  still group — the sibling stays pending/manual. */
+     * subdomains of one site are one road, not many
+     * groups. Last two labels (three for co.uk-style
+     * second levels). Honest limit: two different
+     * services under one root with one family name
+     * still group — the sibling stays pending/manual. */
     fun hostRoot(host: String): String {
         if (host.isBlank()) return ""
         val labels = host.split('.').filter { it.isNotBlank() }
@@ -3219,13 +3186,13 @@ object StreamWalkPolicy {
     enum class FailureKind { DOMAIN, ITEM }
 
     /** Our own AbandonCap refusal (earlier abandoned
-     *  blocking calls still lingering): it is NOT site
-     *  evidence at all. It never classifies DOMAIN and
-     *  never poisons a group — the refusal started no
-     *  call, so siblings may still be asked (each is
-     *  refused just as cheaply while the cap is full,
-     *  and a hand pick succeeds once a lingering call
-     *  dies). */
+     * blocking calls still lingering): it is NOT site
+     * evidence at all. It never classifies DOMAIN and
+     * never poisons a group — the refusal started no
+     * call, so siblings may still be asked (each is
+     * refused just as cheaply while the cap is full,
+     * and a hand pick succeeds once a lingering call
+     * dies). */
     fun isAbandonRefusal(errorName: String, message: String): Boolean =
         errorName.lowercase().contains("abandoncaprefusal") ||
             message.lowercase().contains(
@@ -3233,9 +3200,9 @@ object StreamWalkPolicy {
             )
 
     /** Challenge evidence only: the cf-mitigated signal
-     *  or an explicit challenge/check wording. The word
-     *  "cloudflare" alone is just the CDN answering and
-     *  proves nothing. */
+     * or an explicit challenge/check wording. The word
+     * "cloudflare" alone is just the CDN answering and
+     * proves nothing. */
     fun isChallengeEvidence(message: String): Boolean {
         val msg = message.lowercase()
         return msg.contains("cf-mitigated") ||
@@ -3246,8 +3213,8 @@ object StreamWalkPolicy {
     }
 
     /** Rate-limit evidence: a real 429 code or a typed
-     *  rate-limit exception. "rate limit" text alone in
-     *  a page body is not proof. */
+     * rate-limit exception. "rate limit" text alone in
+     * a page body is not check. */
     fun isRateLimitEvidence(
         errorName: String, message: String, httpCode: Int?
     ): Boolean {
@@ -3275,7 +3242,6 @@ object StreamWalkPolicy {
      * proven-domain list (403/5xx/connect as DOMAIN)
      * skipped working siblings behind one embed's
      * refusal.
-     */
     fun classifyFailure(
         errorName: String,
         message: String,
@@ -3301,7 +3267,6 @@ object StreamWalkPolicy {
      * a timeout, 5xx beside a plain extraction error —
      * is ITEM and siblings keep their try. AbandonCap
      * refusals are excluded entirely.
-     */
     fun classifyOutcome(
         errors: List<Triple<String, String, Int?>>
     ): FailureKind {
@@ -3321,8 +3286,8 @@ object StreamWalkPolicy {
     }
 
     /** Timeout-shaped error triple (slow, not dead):
-     *  a timeout name/message with no HTTP domain
-     *  code and no challenge/429 evidence beside it. */
+     * a timeout name/message with no HTTP domain
+     * code and no challenge/429 evidence beside it. */
     fun isTimeoutTriple(
         errorName: String, message: String, httpCode: Int?
     ): Boolean {
@@ -3340,8 +3305,8 @@ object StreamWalkPolicy {
     }
 
     /** Every real error is a timeout: slow road, not
-     *  a dead one. Abandon refusals are not evidence
-     *  and do not dilute the judgement. Pure. */
+     * a dead one. Abandon refusals are not evidence
+     * and do not dilute the judgement. Pure. */
     fun isTimeoutOnlyOutcome(
         errors: List<Triple<String, String, Int?>>
     ): Boolean {
@@ -3354,9 +3319,9 @@ object StreamWalkPolicy {
     }
 
     /** Our own abandon-cap refusal as a whole outcome:
-     *  the server was never tried, so it stays
-     *  pending/tappable — never a failed row, never
-     *  a health strike, never sibling poison. Pure. */
+     * the server was never tried, so it stays
+     * pending/tappable — never a failed row, never
+     * a health strike, never sibling poison. Pure. */
     fun isAbandonRefusalOutcome(
         errors: List<Triple<String, String, Int?>>
     ): Boolean = errors.isNotEmpty() && errors.all {
@@ -3368,18 +3333,17 @@ object StreamWalkPolicy {
      * bot-challenge stops siblings (DOMAIN); 403/419/
      * 5xx/TLS/DNS/connect/timeout are ITEM and the
      * next server keeps its serial try. Pure.
-     */
     fun walkFailureKind(
         errors: List<Triple<String, String, Int?>>
     ): FailureKind = classifyOutcome(errors)
 
     /** Quality-drain retention: only challenge/429
-     *  siblings stay retained untried behind the panel
-     *  (hammering a challenged/rate-limited road helps
-     *  nobody); every other failure's siblings drain
-     *  and get their manual-panel try. A success beside
-     *  a 429 video is the caller's guard — it never
-     *  reaches retention or the breaker. */
+     * siblings stay retained untried behind the panel
+     * (hammering a challenged/rate-limited road helps
+     * nobody); every other failure's siblings drain
+     * and get their manual-panel try. A success beside
+     * a 429 video is the caller's guard — it never
+     * reaches retention or the breaker. */
     fun drainRetains(
         errors: List<Triple<String, String, Int?>>
     ): Boolean = errors.any {
@@ -3389,10 +3353,10 @@ object StreamWalkPolicy {
     }
 
     /** Blank/placeholder video address: nothing playable
-     *  rides it, so it is never kept as a "playable"
-     *  link when resolve fails. A local-proxy
-     *  placeholder URL (http://localhost:1…) is NOT
-     *  blank — the proxy rewrite makes it playable. */
+     * rides it, so it is never kept as a "playable"
+     * link when resolve fails. A local-proxy
+     * placeholder URL (http://localhost:1…) is NOT
+     * blank — the proxy rewrite makes it playable. */
     fun isBlankPlaceholderUrl(url: String): Boolean {
         val v = url.trim().lowercase()
         return v.isBlank() || v == "about:blank" ||
@@ -3408,12 +3372,11 @@ object StreamWalkPolicy {
      * exists); hosters stating the OTHER
      * SIDE are never auto-tried — the walk does not cross
      * Sub/Dub silently. Hard<->Soft is the SAME side
-     * (1.22.46: exact-type compare blocked a Soft
+     * (exact-type compare blocked a Soft
      * sibling behind a failed Hard primary, against
      * the [sideOf] contract). They stay pending,
      * selectable in Quality. Unstated hosters always
      * may try (the source stated no type to cross).
-     */
     class WalkGate(primaryType: String) {
         val primaryType: String = primaryType
         private val failedDomains = mutableSetOf<String>()
@@ -3439,16 +3402,16 @@ object StreamWalkPolicy {
             domainKey in failedDomains
     }
 
-    /** Stage words while loading (Patch A, owner: clean
-     *  loading): NO server/source/resolving names in
-     *  player UI — the names live in Diagnostics and
-     *  Copy report only. The name parameters stay so
-     *  callers keep passing what they know (and a future
-     *  Diagnostics line can use them), but the words
-     *  shown are plain. The player shows spinner +
-     *  title/episode, then "Still loading…" after
-     *  ~9s; the rate-limited wait below stays plain
-     *  and named-free too. */
+    /** Stage words while loading (Patch A, user: clean
+     * loading): NO server/source/resolving names in
+     * player UI — the names live in Diagnostics and
+     * Copy report only. The name parameters stay so
+     * callers keep passing what they know (and a future
+     * Diagnostics line can use them), but the words
+     * shown are plain. The player shows spinner +
+     * title/episode, then "Still loading…" after
+     * ~9s; the rate-limited wait below stays plain
+     * and named-free too. */
     fun stageFetchingServers(sourceName: String): String = "" // 1.23.27 spinner only, no stage text
 
     fun stageResolving(hosterName: String): String = ""
@@ -3464,7 +3427,6 @@ object StreamWalkPolicy {
      * background checks all fail fast with a plain wait
      * message instead of hammering (WebView included:
      * no extraction starts, so no clearance is earned).
-     */
     fun breakerCooldownSeconds(
         statedWaitSeconds: Long?,
         strikes: Int
@@ -3484,7 +3446,7 @@ object StreamWalkPolicy {
         }
 
     /** Sub side (hard/soft/generic sub) vs Dub side.
-     *  Crossing means sub<->dub, never hard<->soft. */
+     * Crossing means sub<->dub, never hard<->soft. */
     fun sideOf(type: String): String = when (type) {
         "dub" -> "dub"
         "hard", "soft", "sub" -> "sub"
@@ -3494,9 +3456,9 @@ object StreamWalkPolicy {
     }
 
     /** Auto failover type gate (1.22.45): a source whose
-     *  videos ALL state the other side is skipped in
-     *  auto failover; unstated or same-side videos may
-     *  serve. A manual pick never consults this. */
+     * videos ALL state the other side is skipped in
+     * auto failover; unstated or same-side videos may
+     * serve. A manual pick never consults this. */
     fun failoverTypeAllowed(
         preferredType: String?,
         statedTypes: List<String>
@@ -3515,14 +3477,14 @@ object StreamWalkPolicy {
     }
 
     /** Quality-drain gate: total time + count bound,
-     *  challenge/429-retained siblings stay pending
-     *  (never popped permanently; see [drainRetains]),
-     *  same-side servers
-     *  drain before other-side ones (order applied by
-     *  the caller while the panel is open — Quality is
-     *  the viewer's manual pick surface, so other-side
-     *  rows still arrive there for a hand pick; no
-     *  auto road plays them). */
+     * challenge/429-retained siblings stay pending
+     * (never popped permanently; see [drainRetains]),
+     * same-side servers
+     * drain before other-side ones (order applied by
+     * the caller while the panel is open — Quality is
+     * the viewer's manual pick surface, so other-side
+     * rows still arrive there for a hand pick; no
+     * auto road plays them). */
     fun drainDecision(
         domainKey: String,
         failedDomains: Set<String>,
@@ -3539,10 +3501,10 @@ object StreamWalkPolicy {
     }
 
     /** Late-result guard for abandoned blocking calls:
-     *  a result is accepted only while its generation
-     *  is still the live one. Timeout / panel close /
-     *  a newer attempt invalidates it, so a late answer
-     *  can never resurrect or double-play. */
+     * a result is accepted only while its generation
+     * is still the live one. Timeout / panel close /
+     * a newer attempt invalidates it, so a late answer
+     * can never resurrect or double-play. */
     class GenerationGuard {
         private val live = java.util.concurrent.atomic
             .AtomicLong(0L)
@@ -3553,19 +3515,19 @@ object StreamWalkPolicy {
     }
 
     /** Breaker persistence shape (pure): one line per
-     *  source+road,
-     *  "id|road|untilMs|strikes|lastMs|manualStrike|tryUsed".
-     *  The strike ORIGIN persists honestly: a background
-     *  strike stays background across a restart (it does
-     *  not block the first manual Play, and the consumed
-     *  first-try does not refresh on restart), and a
-     *  manual strike stays blocking. Legacy 4/5-field
-     *  lines decode with unknown origin read as
-     *  background + first try unused — one manual try is
-     *  granted, background stays blocked, and a fresh
-     *  429 on that try strikes as manual. Expired lines
-     *  with no strikes decode to nothing; strikes decay
-     *  (below) instead of living forever. */
+     * source+road,
+     * "id|road|untilMs|strikes|lastMs|manualStrike|tryUsed".
+     * The strike ORIGIN persists honestly: a background
+     * strike stays background across a restart (it does
+     * not block the first manual Play, and the consumed
+     * first-try does not refresh on restart), and a
+     * manual strike stays blocking. Legacy 4/5-field
+     * lines decode with unknown origin read as
+     * background + first try unused — one manual try is
+     * granted, background stays blocked, and a fresh
+     * 429 on that try strikes as manual. Expired lines
+     * with no strikes decode to nothing; strikes decay
+     * (below) instead of living forever. */
     fun encodeBreaker(
         sourceId: Long, road: String,
         untilMs: Long, strikes: Int,
@@ -3600,13 +3562,13 @@ object StreamWalkPolicy {
     }
 
     /** Does this breaker block a MANUAL attempt now?
-     *  A manual strike blocks. A background-only strike
-     *  does not block the FIRST manual Play (the
-     *  viewer's hand gets one try; background work
-     *  stays blocked for the whole cooldown either
-     *  way). Once that first try is used, the
-     *  background strike blocks manual too until it
-     *  expires or a success clears it. */
+     * A manual strike blocks. A background-only strike
+     * does not block the FIRST manual Play (the
+     * viewer's hand gets one try; background work
+     * stays blocked for the whole cooldown either
+     * way). Once that first try is used, the
+     * background strike blocks manual too until it
+     * expires or a success clears it. */
     fun breakerBlocksManual(
         untilMs: Long, nowMs: Long,
         manualStrike: Boolean, manualTryUsed: Boolean
@@ -3614,9 +3576,9 @@ object StreamWalkPolicy {
         untilMs > nowMs && (manualStrike || manualTryUsed)
 
     /** Strike decay (1.22.46): a strike older than
-     *  24h no longer escalates the next cooldown —
-     *  yesterday's 429s are not today's hammering.
-     *  Success still clears at once. */
+     * 24h no longer escalates the next cooldown —
+     * yesterday's 429s are not today's hammering.
+     * Success still clears at once. */
     const val BREAKER_STRIKE_DECAY_MS = 24 * 60 * 60_000L
 
     fun decayedStrikes(
@@ -3631,12 +3593,12 @@ object StreamWalkPolicy {
     }
 
     /** Single-strike dedupe (1.22.46): the SAME
-     *  throwable object on the same road inside the
-     *  window is one real 429 seen twice (walk note
-     *  + gate classify), never two strikes and never
-     *  a cooldown extension. Identity is object
-     *  identity, not a hash code two different
-     *  failures could share. */
+     * throwable object on the same road inside the
+     * window is one real 429 seen twice (walk note
+     * + gate classify), never two strikes and never
+     * a cooldown extension. Identity is object
+     * identity, not a hash code two different
+     * failures could share. */
     const val BREAKER_DEDUPE_WINDOW_MS = 120_000L
 
     fun isDuplicateStrike(
@@ -3646,14 +3608,14 @@ object StreamWalkPolicy {
         elapsedMs in 0 until BREAKER_DEDUPE_WINDOW_MS
 
     /** Keyed resolve epochs (1.22.46): every resolve
-     *  for a source+episode begins a new epoch;
-     *  abandonment invalidates it. Side-effects
-     *  (pending store, stream health, breaker
-     *  strike/clear, parked answers) apply ONLY
-     *  while their epoch is still live, so an
-     *  abandoned blocking child finishing late can
-     *  never overwrite a newer resolve or clear /
-     *  strike the breaker after the fact. */
+     * for a source+episode begins a new epoch;
+     * abandonment invalidates it. Side-effects
+     * (pending store, stream health, breaker
+     * strike/clear, parked answers) apply ONLY
+     * while their epoch is still live, so an
+     * abandoned blocking child finishing late can
+     * never overwrite a newer resolve or clear /
+     * strike the breaker after the fact. */
     class KeyedEpochs {
         private val epochs =
             java.util.concurrent.ConcurrentHashMap<
@@ -3675,24 +3637,24 @@ object StreamWalkPolicy {
     }
 
     /** Abandoned-call cap, lane-isolated: admission is
-     *  one atomic decision counting in-flight AND
-     *  abandoned-lingering calls together. Background
-     *  work (self-test, Quality drain, prefetch)
-     *  tolerates 2 lingering / 4 total IN ITS OWN LANE
-     *  and can never consume the manual foreground's
-     *  headroom: the viewer's manual road tolerates a
-     *  finite tier cap of lingering calls (weak 3 /
-     *  strong 4 / powerful 6) inside a manual total of
-     *  parallel cap + 2, so background timed-out
-     *  extractors never starve or refuse the hand pick /
-     *  Play that follows, and lingering manual calls
-     *  cannot pile up without bound either. A refusal is our
-     *  own admission decision, never site evidence
-     *  (see [isAbandonRefusal]). */
+     * one atomic decision counting in-flight AND
+     * abandoned-lingering calls together. Background
+     * work (self-test, Quality drain, prefetch)
+     * tolerates 2 lingering / 4 total IN ITS OWN LANE
+     * and can never consume the manual foreground's
+     * headroom: the viewer's manual road tolerates a
+     * finite tier cap of lingering calls (weak 3 /
+     * strong 4 / powerful 6) inside a manual total of
+     * parallel cap + 2, so background timed-out
+     * extractors never starve or refuse the hand pick /
+     * Play that follows, and lingering manual calls
+     * cannot pile up without bound either. A refusal is our
+     * own admission decision, never site evidence
+     * (see [isAbandonRefusal]). */
     class AbandonCap(
         private val maxAbandoned: Int = 2,
         private val maxTotal: Int = 4,
-        // Finite manual abandoned cap by tier (1.23.18):
+        // Finite manual abandoned cap by tier:
         // weak 3 / strong 4 / powerful 6 lingering manual
         // calls; manual total (in-flight + abandoned)
         // stays at parallel cap + 2 (weak 4 / strong 5 /
@@ -3790,11 +3752,11 @@ object StreamWalkPolicy {
     }
 
     /** Pending-server queue (1.22.46): a server taken
-     *  for extraction that never got extracted
-     *  (drain cancelled / breaker threw before the
-     *  outcome) is RESTORED, never lost; a server
-     *  with an outcome (extracted or dropped for
-     *  cause) is consumed and never restored. */
+     * for extraction that never got extracted
+     * (drain cancelled / breaker threw before the
+     * outcome) is RESTORED, never lost; a server
+     * with an outcome (extracted or dropped for
+     * cause) is consumed and never restored. */
     class PendingQueue<T>(items: List<T>) {
         private val queue = items.toMutableList()
         @Synchronized
@@ -3807,8 +3769,8 @@ object StreamWalkPolicy {
             if (item !in queue) queue.add(0, item)
         }
         /** Union append: new items join the back in
-         *  order; items already queued are not doubled.
-         *  Nothing is ever removed by a merge. */
+         * order; items already queued are not doubled.
+         * Nothing is ever removed by a merge. */
         @Synchronized
         fun addAll(items: List<T>) {
             for (item in items) {
@@ -3822,7 +3784,7 @@ object StreamWalkPolicy {
     }
 
     /** Honest rate-limit words: our wait is named as
-     *  ours; only a site-stated wait is the site's. */
+     * ours; only a site-stated wait is the site's. */
     fun rateLimitedWords(
         waitSeconds: Long?,
         statedBySite: Boolean

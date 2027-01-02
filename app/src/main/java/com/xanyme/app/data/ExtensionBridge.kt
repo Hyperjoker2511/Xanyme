@@ -45,32 +45,29 @@ import okhttp3.Request
 import java.io.File
 import java.lang.reflect.Modifier
 
-// ============================================================
 // Extension bridge
 // Owns: the one choke point every source call passes through, dispatcher and deadline road
 // Must never break: catalog/episodes/servers for every extension shape, abandoned calls never poison siblings
-// Split out of the original big file in the 1.22.55 code-cleaning
+// Split out of the original big file in the code-cleaning
 // update. Behaviour-preserving move only — same package, same
 // names, no logic change. See CODEMAP.md at the repo root.
-// ============================================================
 
 /**
  * Outcome state of one hand pick of a pending server
- * (1.23.25): the tap always answers with one of these,
+ * : the tap always answers with one of these,
  * never a bare empty/null the player must guess at.
  * Only FAILED is a proven dead answer; NOT_TRIED /
  * DEADLINE_DEFERRED / RATE_LIMITED / STALE rows stay
  * tappable and are never dressed as failures.
- */
 enum class ManualPickState {
     PLAYABLE, FAILED, NOT_TRIED, DEADLINE_DEFERRED,
     RATE_LIMITED, STALE
 }
 
 /** One hand pick's answer: its videos (empty unless
- *  PLAYABLE), the typed state, a plain reason for
- *  every non-playable state, and the exact pending
- *  slot the tap named. */
+ * PLAYABLE), the typed state, a plain reason for
+ * every non-playable state, and the exact pending
+ * slot the tap named. */
 data class ManualPickResult(
     val videos: List<Video>,
     val state: ManualPickState,
@@ -79,11 +76,11 @@ data class ManualPickResult(
 )
 
 /** One unresolved variant kept beside its slot
- *  (tap-to-load): the representative played / the
- *  candidate deadline cut the sweep, and this exact
- *  video was NOT resolved and NOT hidden. Its row
- *  stays visible; a tap resolves exactly it through
- *  [ExtensionBridge.resolveVariantManual]. */
+ * (tap-to-load): the representative played / the
+ * candidate deadline cut the sweep, and this exact
+ * video was NOT resolved and NOT hidden. Its row
+ * stays visible; a tap resolves exactly it through
+ * [ExtensionBridge.resolveVariantManual]. */
 data class PendingVariant(
     val slotId: String,
     val video: Video,
@@ -91,29 +88,29 @@ data class PendingVariant(
 )
 
 /** Header names playback must never send as stated
- *  (1.23.33): Host/Range/Content-Length/Connection
- *  are owned by the HTTP stack per request (a stated
- *  Range also breaks HLS segment reads), and a stated
- *  Accept-Encoding defeats OkHttp's transparent gzip
- *  / range handling. Extensions copying browser or
- *  embed headers hand these over regularly. */
+ * : Host/Range/Content-Length/Connection
+ * are owned by the HTTP stack per request (a stated
+ * Range also breaks HLS segment reads), and a stated
+ * Accept-Encoding defeats OkHttp's transparent gzip
+ * / range handling. Extensions copying browser or
+ * embed headers hand these over regularly. */
 private val STRIPPED_STREAM_HEADERS = setOf(
     "host", "range", "content-length",
     "connection", "accept-encoding"
 )
 
 /** Sanitise extension-stated stream headers at
- *  prepare (1.23.33). Pure. Strips the stack-owned
- *  names above, drops invalid entries (blank or
- *  non-token name, blank value, CR/LF/control bytes
- *  in the value — OkHttp would throw on those and
- *  kill the whole prepare), merges repeated Cookie
- *  entries (case variants included) into one
- *  "; "-joined header with exact-duplicate cookie
- *  pairs dropped, and folds other case-variant
- *  duplicates to the last value under the first
- *  casing seen. Order of first appearance is kept;
- *  every other header rides byte-exact. */
+ * prepare. Pure. Strips the stack-owned
+ * names above, drops invalid entries (blank or
+ * non-token name, blank value, CR/LF/control bytes
+ * in the value — OkHttp would throw on those and
+ * kill the whole prepare), merges repeated Cookie
+ * entries (case variants included) into one
+ * "; "-joined header with exact-duplicate cookie
+ * pairs dropped, and folds other case-variant
+ * duplicates to the last value under the first
+ * casing seen. Order of first appearance is kept;
+ * every other header rides byte-exact. */
 internal fun sanitiseStreamHeaders(
     headers: Map<String, String>
 ): Map<String, String> {
@@ -159,13 +156,13 @@ internal fun sanitiseStreamHeaders(
 }
 
 /** Health-memory write gate (1.23.33). Pure. A
- *  playable answer is remembered-working from any
- *  road; a FAILURE strike lands only from a
- *  manual/tap road — details listing, prefetch and
- *  the self-test probe (manual=false) must not
- *  brand a server dead for a listing-time miss.
- *  429 / never-tried / timeout-only /
- *  deadline-deferred never record either way. */
+ * playable answer is remembered-working from any
+ * road; a FAILURE strike lands only from a
+ * manual/tap road — details listing, prefetch and
+ * the self-test probe (manual=false) must not
+ * brand a server dead for a listing-time miss.
+ * 429 / never-tried / timeout-only /
+ * deadline-deferred never record either way. */
 internal fun healthOutcomeRecordable(
     playable: Boolean,
     manual: Boolean,
@@ -175,7 +172,7 @@ internal fun healthOutcomeRecordable(
     timedOut: Boolean,
     deadlineDeferred: Boolean,
     placeholderOnly: Boolean = false,
-    // Creator origin of the outcome (1.23.37
+    // Creator origin of the outcome (
     // review): when stated it outranks the
     // manual/details flags — a raced details or
     // load-all outcome a tap joined never
@@ -199,14 +196,14 @@ internal fun healthOutcomeRecordable(
 }
 
 /** Listing-time FAILED gate (1.23.33). Pure. A
- *  timeout-only answer and a source-stated ERROR
- *  at listing time are NOT proven dead: their rows
- *  stay tappable pending (deferred-only, so the
- *  automatic details fill does not re-ask behind
- *  the viewer's back; a tap / manual Load all
- *  re-asks fresh) instead of FAILED-sticky, which
- *  the automatic fill never re-asked. Only a real
- *  failure answer parks FAILED from the walk. */
+ * timeout-only answer and a source-stated ERROR
+ * at listing time are NOT proven dead: their rows
+ * stay tappable pending (deferred-only, so the
+ * automatic details fill does not re-ask behind
+ * the viewer's back; a tap / manual Load all
+ * re-asks fresh) instead of FAILED-sticky, which
+ * the automatic fill never re-asked. Only a real
+ * failure answer parks FAILED from the walk. */
 internal fun listingParksFailed(
     videosEmpty: Boolean,
     deadlineDeferred: Boolean,
@@ -218,13 +215,13 @@ internal fun listingParksFailed(
         !rateLimited && !timedOutOnly && !statedError
 
 /** Normalized track identity for recovery/merge
- *  dedupe (1.23.37). Pure. Language is trimmed /
- *  lower-cased and the address is canonicalised
- *  for COMPARISON only (scheme/host case, default
- *  port and relative-vs-absolute forms of one
- *  rendition collapse); the kept track's own URL
- *  is never rewritten by this key, and a signed
- *  query still differs byte for byte. */
+ * dedupe. Pure. Language is trimmed /
+ * lower-cased and the address is canonicalised
+ * for COMPARISON only (scheme/host case, default
+ * port and relative-vs-absolute forms of one
+ * rendition collapse); the kept track's own URL
+ * is never rewritten by this key, and a signed
+ * query still differs byte for byte. */
 internal fun normalizedTrackDedupeKey(
     lang: String,
     url: String,
@@ -239,16 +236,16 @@ internal fun normalizedTrackDedupeKey(
 }
 
 /** Quality-tap fresh-resolve decision (1.23.37).
- *  Pure. An initialized variant with a usable,
- *  unsigned address is final and plays as stated.
- *  An initialized PLACEHOLDER (no usable address)
- *  must still resolve — initialized never dresses
- *  a placeholder as unusable — and an initialized
- *  SIGNED address resolves fresh on the tap (the
- *  kept copy may have aged), with the signed
- *  original kept only as the fallback when the
- *  fresh resolve gives nothing usable. An
- *  uninitialized variant always resolves. */
+ * Pure. An initialized variant with a usable,
+ * unsigned address is final and plays as stated.
+ * An initialized PLACEHOLDER (no usable address)
+ * must still resolve — initialized never dresses
+ * a placeholder as unusable — and an initialized
+ * SIGNED address resolves fresh on the tap (the
+ * kept copy may have aged), with the signed
+ * original kept only as the fallback when the
+ * fresh resolve gives nothing usable. An
+ * uninitialized variant always resolves. */
 internal fun variantNeedsFreshResolve(
     initialized: Boolean,
     originalUrl: String?
@@ -259,14 +256,14 @@ internal fun variantNeedsFreshResolve(
 }
 
 /** Placeholder-only outcome (1.23.37 review):
- *  stated variants kept for their tap, nothing
- *  playable yet, and NO dropped/failure verdict
- *  was earned. Such an answer is pending /
- *  deferred on EVERY road (details, manual,
- *  donor, self-test) — never FAILED, never a
- *  health strike, never a parked dropped row.
- *  A real resolve failure carries a dropped row
- *  and still fails exactly as before. Pure. */
+ * stated variants kept for their tap, nothing
+ * playable yet, and NO dropped/failure verdict
+ * was earned. Such an answer is pending /
+ * deferred on EVERY road (details, manual,
+ * donor, self-test) — never FAILED, never a
+ * health strike, never a parked dropped row.
+ * A real resolve failure carries a dropped row
+ * and still fails exactly as before. Pure. */
 internal fun isPlaceholderOnlyOutcome(
     videosEmpty: Boolean,
     pendingVariantsEmpty: Boolean,
@@ -275,14 +272,14 @@ internal fun isPlaceholderOnlyOutcome(
     videosEmpty && !pendingVariantsEmpty && droppedEmpty
 
 /** Representative-choice initialized fact
- *  (1.23.37 review): only an initialized variant
- *  with a usable UNSIGNED address counts as
- *  ready-to-play for the tie-break. An
- *  initialized placeholder (no usable address)
- *  or signed address (may have aged, resolves
- *  fresh on tap) passes false, so it never wins
- *  the representative slot over a variant that
- *  can actually play as stated. Pure. */
+ * : only an initialized variant
+ * with a usable UNSIGNED address counts as
+ * ready-to-play for the tie-break. An
+ * initialized placeholder (no usable address)
+ * or signed address (may have aged, resolves
+ * fresh on tap) passes false, so it never wins
+ * the representative slot over a variant that
+ * can actually play as stated. Pure. */
 internal fun representativeInitialized(
     initialized: Boolean,
     normalizedUrl: String?
@@ -291,17 +288,17 @@ internal fun representativeInitialized(
         !StreamWalkPolicy.looksSignedUrl(normalizedUrl)
 
 /** Deadline for the legs BEFORE the verified
- *  in-stream-audio strip (1.23.37 review): the
- *  strip is correctness (a master plus its own
- *  rendition breaks playback), so expansion /
- *  recovery may not eat the whole shared
- *  deadline and leave it nothing — they stop
- *  [reserveMs] early and the strip keeps that
- *  slice. Only when the remaining window is
- *  comfortably larger than the reserve plus the
- *  strip's own 400ms floor; a tiny window is
- *  left whole (the strip then runs cache-only,
- *  exactly as before). Pure. */
+ * in-stream-audio strip: the
+ * strip is correctness (a master plus its own
+ * rendition breaks playback), so expansion /
+ * recovery may not eat the whole shared
+ * deadline and leave it nothing — they stop
+ * [reserveMs] early and the strip keeps that
+ * slice. Only when the remaining window is
+ * comfortably larger than the reserve plus the
+ * strip's own 400ms floor; a tiny window is
+ * left whole (the strip then runs cache-only,
+ * exactly as before). Pure. */
 internal fun preStripDeadlineMs(
     nowMs: Long,
     deadlineMs: Long,
@@ -316,18 +313,18 @@ internal fun preStripDeadlineMs(
 object ExtensionBridge {
 
     /** Step 2 serial fallback: true reverts guarded
-     *  hedging to the old one-at-a-time walk. */
+     * hedging to the old one-at-a-time walk. */
     @Volatile var serialFallback: Boolean =
         StreamEngine.SERIAL_FALLBACK_DEFAULT
 
     /** Run one source call with ITS base as the current
-     *  base (1.23.16, row 629; coroutine element fresh-
-     *  review P1): extension helpers that take no base
-     *  argument (Requests/keiyoushi GET) resolve relative
-     *  links against this source, never a neighbour's.
-     *  The base rides the coroutine context, so it
-     *  survives the extension's own dispatcher switches
-     *  and parallel sibling extractions. */
+     * base (; coroutine element fresh-
+     * review P1): extension helpers that take no base
+     * argument (Requests/keiyoushi GET) resolve relative
+     * links against this source, never a neighbour's.
+     * The base rides the coroutine context, so it
+     * survives the extension's own dispatcher switches
+     * and parallel sibling extractions. */
     private suspend fun <T> withSourceBase(
         source: AnimeCatalogueSource,
         block: suspend () -> T
@@ -336,15 +333,15 @@ object ExtensionBridge {
     )
 
     /** Fetch-door form of a hoster address: normalized
-     *  against the source base for CONTEXT only (relative
-     *  video/track resolution, host identity). The
-     *  hoster object handed to the extension is NEVER
-     *  rewritten (fresh-review P1): hosterUrl is often an
-     *  opaque ID/token the extension parses itself, and
-     *  normalizing it into an invented https address
-     *  broke exactly those sources. The extension's own
-     *  fetch doors (videoListRequest / Requests /
-     *  keiyoushi) normalize when they actually fetch. */
+     * against the source base for CONTEXT only (relative
+     * video/track resolution, host identity). The
+     * hoster object handed to the extension is NEVER
+     * rewritten (fresh-review P1): hosterUrl is often an
+     * opaque ID/token the extension parses itself, and
+     * normalizing it into an invented https address
+     * broke exactly those sources. The extension's own
+     * fetch doors (videoListRequest / Requests /
+     * keiyoushi) normalize when they actually fetch. */
     private fun hosterFetchBase(
         source: AnimeCatalogueSource,
         hoster: Hoster
@@ -362,7 +359,7 @@ object ExtensionBridge {
     ): String? = (source as? AnimeHttpSource)?.baseUrl
 
     /** Health-memory key of one server (name + stated
-     *  language; host when unnamed). */
+     * language; host when unnamed). */
     private fun serverHealthKeyOf(hoster: Hoster): String {
         val titles = hoster.videoList.orEmpty()
             .map { it.videoTitle }
@@ -387,19 +384,18 @@ object ExtensionBridge {
     }
 
     /**
-     * Stage message while a stream resolves (1.22.44;
+     * Stage message while a stream resolves (
      * Patch A clean loading): plain words only — never
      * a server/source/resolving name in player UI
      * (names live in Diagnostics / Copy report). One
      * line, latest wins; the player shows spinner +
      * title/episode and only surfaces the rate-limited
      * wait or, after ~9s, "Still loading…".
-     */
     private val _resolveStage = MutableStateFlow<String?>(null)
     val resolveStage: StateFlow<String?> =
         _resolveStage.asStateFlow()
 
-    // Stage ownership (1.22.45 P2): a background resolve
+    // Stage ownership: a background resolve
     // (prefetch/self-test) never overwrites the manual
     // stage the viewer is watching, and the stage is
     // cleared when its resolve ends instead of lingering
@@ -431,8 +427,8 @@ object ExtensionBridge {
         }
     }
 
-    // Abandoned blocking calls (1.22.45 P1-1): a source
-    // on a blocking execute()/latch cannot be
+    // Abandoned blocking calls: a source
+    // on a blocking execute/latch cannot be
     // interrupted by coroutine cancellation, and a
     // coroutineScope/withTimeout JOIN would hold the
     // walk return hostage until it finishes (source
@@ -445,7 +441,7 @@ object ExtensionBridge {
     // the blocking thread itself may linger until its
     // own socket timeout — capped per source below so
     // lingering threads cannot pile up unbounded.
-    // 1.22.46: admission counts in-flight +
+    // : admission counts in-flight +
     // abandoned-lingering in ONE atomic decision
     // (AbandonCap) — concurrent starts can no
     // longer all pass a check-then-abandon count
@@ -453,7 +449,7 @@ object ExtensionBridge {
     private val abandonCaps =
         ConcurrentHashMap<Long, StreamWalkPolicy.AbandonCap>()
 
-    // Manual resolve activity (1.22.54): the Source-
+    // Manual resolve activity: the Source-
     // door matcher fan-out defers while this is > 0,
     // so background matching never competes with the
     // viewer's loading Play/switch.
@@ -464,9 +460,9 @@ object ExtensionBridge {
         manualResolveActiveCount.get() > 0
 
     /** Hold manual-resolve activity across a whole
-     *  multi-source resolve (probe alternatives ride
-     *  the background lane but are still the viewer's
-     *  loading Play — matcher fan-out stays deferred). */
+     * multi-source resolve (probe alternatives ride
+     * the background lane but are still the viewer's
+     * loading Play — matcher fan-out stays deferred). */
     fun beginManualResolve() {
         manualResolveActiveCount.incrementAndGet()
     }
@@ -476,7 +472,7 @@ object ExtensionBridge {
     }
 
     /** Breaker wait that blocks a manual attempt
-     *  (background-origin first try reads 0). */
+     * (background-origin first try reads 0). */
     fun manualBreakerWaitSeconds(
         source: AnimeCatalogueSource
     ): Long = SourceRateGate
@@ -519,7 +515,6 @@ object ExtensionBridge {
      * Diagnostics walk buffer. Host/root/family/
      * serial lane/budget/caps/breaker/health/plain
      * outcome — no path, query or secret rides it.
-     */
     private fun noteWalkEvent(
         source: AnimeCatalogueSource,
         hoster: Hoster?,
@@ -601,11 +596,11 @@ object ExtensionBridge {
         }
 
     /** Drain only ONE source's timing notes (strip
-     *  old-server bias): after an in-player switch the
-     *  new source's Diagnostics record must carry its
-     *  own attempts, never the old source/server lines
-     *  a global drain would fold into it. Other
-     *  sources' notes stay for their own record. */
+     * old-server bias): after an in-player switch the
+     * new source's Diagnostics record must carry its
+     * own attempts, never the old source/server lines
+     * a global drain would fold into it. Other
+     * sources' notes stay for their own record. */
     fun drainAttemptTimingNotesFor(
         sourceName: String
     ): List<String> = synchronized(attemptTimingNotes) {
@@ -617,7 +612,7 @@ object ExtensionBridge {
         out
     }
 
-    // Resolve epochs (1.22.46 P1-E): keyed by
+    // Resolve epochs: keyed by
     // source+episode; a newer resolve or an
     // abandonment supersedes the old epoch and its
     // late side-effects are rejected at each site.
@@ -638,7 +633,7 @@ object ExtensionBridge {
         // Nested legs of one candidate (resolveVideo
         // inside its hoster extraction, the server list
         // inside the bounded stage) do not double-count
-        // against the abandon cap (1.23.18): the cap
+        // against the abandon cap: the cap
         // bounds candidates, not call nesting.
         countInCap: Boolean = true,
         block: suspend () -> T
@@ -654,7 +649,7 @@ object ExtensionBridge {
         if (countInCap && !cap.tryReserve(manual)) {
             throw AbandonCapRefusalException(what)
         }
-        // One deadline road (1.22.54): register the
+        // One deadline road: register the
         // candidate deadline so every host client shape
         // shrinks to it and abandonment cancels the
         // actual HTTP calls this candidate started.
@@ -734,7 +729,7 @@ object ExtensionBridge {
         } catch (e: CancellationException) {
             if (!child.isCompleted) abandon()
             // Internal cancellation is a FAILURE, not
-            // the viewer's leaving (1.23.20 browse
+            // the viewer's leaving (browse
             // skeleton): an extension's own withTimeout
             // (TimeoutCancellationException), a source
             // cancelling its own job, or a cancelled
@@ -763,7 +758,7 @@ object ExtensionBridge {
     }
 
     /**
-     * Stage bound (row 184, source endless loading): every
+     * Stage bound: every
      * bridge call — the one choke point search/browse/
      * details/episodes/videos all pass — is hard-bounded,
      * so a source that hangs in its own code (own client,
@@ -774,14 +769,13 @@ object ExtensionBridge {
      * call underneath. Timeout surfaces as
      * TimeoutException -> "The site took too long to
      * answer" (PlainWords).
-     */
     private suspend fun <T> bounded(
         manual: Boolean,
         manualMs: Long = 60_000L,
         backgroundMs: Long = 45_000L,
         sourceId: Long = 0L,
         onAbandon: () -> Unit = {},
-        // The outer videos() stage wraps the whole
+        // The outer videos stage wraps the whole
         // walk: counting it in the abandon cap
         // double-counted every candidate inside it
         // and let lingering calls refuse the viewer's
@@ -802,9 +796,9 @@ object ExtensionBridge {
     ) { block() }
 
     /** Patch 4: observe the real website host from
-     *  catalog result URLs (placeholder-baseUrl
-     *  sources state no site). Identity-keyed in
-     *  SourceDomain; poster URLs never passed. */
+     * catalog result URLs (placeholder-baseUrl
+     * sources state no site). Identity-keyed in
+     * SourceDomain; poster URLs never passed. */
     private fun observeWebsite(
         source: AnimeCatalogueSource,
         animes: List<SAnime>
@@ -836,8 +830,8 @@ object ExtensionBridge {
         }
 
     /** First page of a source's Popular catalogue. Used by the
-     *  self-test's fairness fallback (an empty probe search is not
-     *  proof a source is broken) — see SourceSelfTest. */
+     * self-test's fairness fallback (an empty probe search is not
+     * check a source is broken) — see SourceSelfTest. */
     suspend fun popular(
         source: AnimeCatalogueSource,
         manual: Boolean = false
@@ -867,7 +861,7 @@ object ExtensionBridge {
 
     /**
      * One browse page (Popular / Latest / in-source search)
-     * for the source's own catalogue screen (1.22.2). That
+     * for the source's own catalogue screen. That
      * screen used to call the extension directly from a
      * LaunchedEffect — the MAIN thread — so a source doing
      * synchronous network died with
@@ -876,7 +870,6 @@ object ExtensionBridge {
      * Aniyomi always calls catalogue methods off-main; now
      * browse does too, manual: straight to the extension
      * like Aniyomi, never queued or cooldown-blocked.
-     */
     suspend fun browsePage(
         source: AnimeCatalogueSource,
         page: Int,
@@ -913,8 +906,8 @@ object ExtensionBridge {
         }
 
     /** Episodes for a show the caller already holds as an [SAnime].
-     *  [manual] when the viewer opened the show; background
-     *  (matcher, self-test, downloads) leaves it false and yields. */
+     * [manual] when the viewer opened the show; background
+     * (matcher, self-test, downloads) leaves it false and yields. */
     suspend fun episodes(
         source: AnimeCatalogueSource,
         anime: SAnime,
@@ -946,7 +939,7 @@ object ExtensionBridge {
     }
 
     /** Full details for a show, from the source itself.
-     *  [manual] when the viewer opened the show. */
+     * [manual] when the viewer opened the show. */
     suspend fun details(
         source: AnimeCatalogueSource,
         anime: SAnime,
@@ -971,14 +964,13 @@ object ExtensionBridge {
 
     /**
      * One hoster whose video fetch failed while others answered
-     * (1.22.9, row 84): before this, a partial failure was
+     * : before this, a partial failure was
      * silently dropped — if the soft-sub hoster timed out on
      * the TV, hard-sub simply became the first link and nothing
      * anywhere said why. [hosterName] is the source's own name
      * for that server (often carries SUB / DUB / H-SUB, which
      * the player parses to name the type); [detail] is the
      * full failure text for Diagnostics.
-     */
     data class DroppedHoster(
         val hosterName: String,
         val detail: String,
@@ -990,8 +982,8 @@ object ExtensionBridge {
         // [label] + [reason], never a bare "Error".
         val displayName: String = "",
         val plainReason: String = "",
-        // Server-vs-ours verdict as data (1.23.21
-        // proof): whose fault, plain short reason,
+        // Server-vs-ours verdict as data (
+        // check): whose fault, plain short reason,
         // retryable, never-asked, Unlock allowed,
         // HTTP status. Derived from the detail when
         // the caller states nothing sharper.
@@ -1028,11 +1020,11 @@ object ExtensionBridge {
     }
 
     /** The plain label one hoster answers to, language
-     *  included ("AniDB · Japanese"), derived ONE way
-     *  for its dropped row and for its late success
-     *  arrival alike — the two must agree exactly, or a
-     *  success cannot tell which dropped row is its own
-     *  among same-named language servers. */
+     * included ("AniDB · Japanese"), derived ONE way
+     * for its dropped row and for its late success
+     * arrival alike — the two must agree exactly, or a
+     * success cannot tell which dropped row is its own
+     * among same-named language servers. */
     private fun hosterDisplayName(hoster: Hoster): String =
         // Name + carried titles only: internalData
         // is opaque extension state, never parsed.
@@ -1042,17 +1034,17 @@ object ExtensionBridge {
         )
 
     /** Typed identity of one hoster (1.23.18), derived
-     *  ONE way for outcome, late arrival and VideoLink. */
+     * ONE way for outcome, late arrival and VideoLink. */
     private fun hosterIdentityOf(hoster: Hoster): HosterIdentity =
         // Name + carried titles only: internalData /
         // memo are opaque, never parsed for type or
-        // language (1.23.27).
+        // language.
         StreamWalkPolicy.hosterIdentity(
             hoster.hosterName,
             hoster.videoList.orEmpty().map { it.videoTitle }
         ).copy(slotId = hosterKey(hoster))
 
-    // Video -> hoster identity registry (1.23.18): the
+    // Video -> hoster identity registry: the
     // extension Video shape carries no hoster field and
     // must not gain one (binary shape), so identity rides
     // beside it and is re-registered after every URL
@@ -1078,8 +1070,8 @@ object ExtensionBridge {
             String, List<Pair<HosterIdentity, Long>>>()
 
     /** Master+pin identity segment: master address
-     *  + pinned height (or Auto) + bandwidth, or
-     *  blank for a plain stated row. */
+     * + pinned height (or Auto) + bandwidth, or
+     * blank for a plain stated row. */
     internal fun masterPinKey(pin: MasterPin?): String =
         pin?.let {
             it.masterUrl + ":" +
@@ -1088,9 +1080,9 @@ object ExtensionBridge {
         }.orEmpty()
 
     /** Identity-aware key of one video (gate P1-3):
-     *  full dedupe facts + hoster identity (slot
-     *  and display included) + master pin, so
-     *  twins and Auto/pinned rows never collapse. */
+     * full dedupe facts + hoster identity (slot
+     * and display included) + master pin, so
+     * twins and Auto/pinned rows never collapse. */
     internal fun videoIdentityKey(
         video: Video, identity: HosterIdentity
     ): String = StreamWalkPolicy.videoIdentityKey(
@@ -1156,10 +1148,10 @@ object ExtensionBridge {
     }
 
     /** Identity the source stated for this video's
-     *  server, or null when none was threaded — or
-     *  when the dedupe key is ambiguous between
-     *  languages and this exact instance was never
-     *  registered (gate P1-3). */
+     * server, or null when none was threaded — or
+     * when the dedupe key is ambiguous between
+     * languages and this exact instance was never
+     * registered. */
     fun hosterIdentityFor(video: Video): HosterIdentity? {
         val now = System.currentTimeMillis()
         synchronized(identityByVideoInstance) {
@@ -1181,8 +1173,8 @@ object ExtensionBridge {
     }
 
     /** One dropped hoster with its plain label/reason
-     *  filled from the hoster itself (carried titles /
-     *  explicit internal data state its language). */
+     * filled from the hoster itself (carried titles /
+     * explicit internal data state its language). */
     private fun droppedHoster(
         hoster: Hoster,
         detail: String,
@@ -1218,7 +1210,6 @@ object ExtensionBridge {
      * survive; a true repeat of the same server failing
      * the same way still dedupes to one row. Pure, for
      * the contract tests.
-     */
     internal fun droppedHosterDedupeKey(
         dropped: DroppedHoster
     ): String = dropped.hosterName.trim().lowercase() +
@@ -1248,7 +1239,6 @@ object ExtensionBridge {
      * dropped row that likewise stated no language —
      * never a language row it cannot prove is its own.
      * Pure, for the contract tests.
-     */
     internal fun droppedAfterArrivalSuccess(
         current: List<DroppedHoster>,
         hosterName: String,
@@ -1275,7 +1265,6 @@ object ExtensionBridge {
      * and any same-label twins among them are the
      * viewer's current truth); only incoming repeats
      * are refused. Pure, for the contract tests.
-     */
     internal fun mergeLateDropped(
         current: List<DroppedHoster>,
         incoming: List<DroppedHoster>
@@ -1287,7 +1276,7 @@ object ExtensionBridge {
         return current + incoming.filter { known.add(key(it)) }
     }
 
-    // Dropped hosters from the most recent videos() call per
+    // Dropped hosters from the most recent videos call per
     // source+episode, consumed once by the caller that asked
     // (the player's resolver / session loader) so it can name
     // them in the on-screen note + Diagnostics. Keyed, not a
@@ -1302,7 +1291,7 @@ object ExtensionBridge {
     ): String = "${source.id}|${episode.url}"
 
     /** Take (and clear) the dropped-hosters record the last
-     *  [videos] call for this source+episode left behind. */
+     * [videos] call for this source+episode left behind. */
     fun takeDropped(
         source: AnimeCatalogueSource,
         episode: SEpisode
@@ -1315,7 +1304,6 @@ object ExtensionBridge {
      * first failure, so a Hindi-Dub hoster dying behind a
      * hard-sub timeout was invisible). Causes ride as
      * suppressed for Diagnostics' full chain.
-     */
     class AllHostersFailedException(
         message: String,
         causes: List<Throwable>
@@ -1337,15 +1325,15 @@ object ExtensionBridge {
         CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Parked answers live 5 minutes (reviewer P1): a signed
-     *  URL parked indefinitely is a dead link waiting to be
-     *  merged as if fresh. */
+     * URL parked indefinitely is a dead link waiting to be
+     * merged as if fresh. */
     private const val LATE_TTL_MS = 5 * 60_000L
 
     private class Parked(
         val videos: List<Video>,
         val dropped: List<DroppedHoster>,
         val atMs: Long,
-        // Identity aligned with [videos] (gate P1-3):
+        // Identity aligned with [videos]:
         // one parked set can hold Japanese AND English
         // answers sharing URL/title/tracks — a single
         // parked identity overwrote one language with
@@ -1357,18 +1345,18 @@ object ExtensionBridge {
     private val lateByKey = ConcurrentHashMap<String, Parked>()
 
     /** Identity keys ([videoIdentityKey]) of videos a
-     *  resolve already RETURNED, per source+episode
-     *  (reviewer P1 + gate P1-3): a pending hoster
-     *  drained for Quality must not park a copy of what
-     *  the viewer already has — but the other language
-     *  sharing that URL/title/tracks is NOT a copy and
-     *  must still park. Same 5-minute life. */
+     * resolve already RETURNED, per source+episode
+     * (+ ): a pending hoster
+     * drained for Quality must not park a copy of what
+     * the viewer already has — but the other language
+     * sharing that URL/title/tracks is NOT a copy and
+     * must still park. Same 5-minute life. */
     private val returnedByKey =
         ConcurrentHashMap<String, Pair<Set<String>, Long>>()
 
     /** One hoster's late answer, for the playing screen's
-     *  live Quality merge. [seq] is monotone so a collector
-     *  can tell a replayed arrival from a new one. */
+     * live Quality merge. [seq] is monotone so a collector
+     * can tell a replayed arrival from a new one. */
     data class LateArrival(
         val seq: Long,
         val sourceId: Long,
@@ -1385,10 +1373,10 @@ object ExtensionBridge {
         val displayName: String = "",
         // Play road resolved the preferred/representative
         // videos only; the other variants defer to the
-        // Quality drain (1.23.16, row 635), so the walk
+        // Quality drain, so the walk
         // keeps this hoster pending for that drain.
         val deferredVariants: Boolean = false,
-        // Typed hoster identity (1.23.18): the merge
+        // Typed hoster identity: the merge
         // consumes THIS, never arrival.hosterName alone.
         val identity: HosterIdentity = HosterIdentity()
     )
@@ -1401,10 +1389,10 @@ object ExtensionBridge {
         _lateArrivals.asSharedFlow()
 
     /** Bridge dedupe identity (reviewer P1): URL + title is
-     *  not enough — the same stream carrying Hindi subs and
-     *  the same stream carrying none (or a different dub
-     *  audio file) are different choices, so the subtitle/
-     *  audio track signature rides in the key. */
+     * not enough — the same stream carrying Hindi subs and
+     * the same stream carrying none (or a different dub
+     * audio file) are different choices, so the subtitle/
+     * audio track signature rides in the key. */
     internal fun videoDedupeKey(video: Video): String {
         fun tracks(list: List<eu.kanade.tachiyomi.animesource.model.Track>) =
             list.map { "${it.lang.lowercase()}=${it.url}" }
@@ -1425,7 +1413,7 @@ object ExtensionBridge {
         // rows share ONE master URL and differ only by
         // pinned height — without it every height (and
         // Auto) collapsed into one row.
-        // Full stated facts ride too (1.23.37
+        // Full stated facts ride too (
         // review): bitrate, exact headers (name
         // case is not identity, values are), stated
         // type/MIME and initialized — two rows
@@ -1454,7 +1442,7 @@ object ExtensionBridge {
             "/" + video.mimeType.orEmpty()
                 .trim().lowercase() +
             "|init:" + video.initialized +
-            // Full identity (1.23.38): codec/action
+            // Full identity: codec/action
             // facts often ride only in internalData
             // or memo; status/preferred/page differ
             // = different choice, never collapsed.
@@ -1493,7 +1481,7 @@ object ExtensionBridge {
         // does — a late link merged live must play, not
         // carry a placeholder into the player.
         // Already-returned check is identity-aware
-        // (gate P1-3): the same dedupe key under a
+        // : the same dedupe key under a
         // DIFFERENT stated identity is a different
         // choice and parks; the same identity, or a
         // returned copy whose identity was unstated,
@@ -1511,7 +1499,7 @@ object ExtensionBridge {
             )
             return unstatedKey in returned
         }
-        // Creator-origin park gate (1.23.37
+        // Creator-origin park gate (
         // review): a details/load-all outcome parks
         // no dropped row, whoever joined it; the
         // server stays tappable pending. Playable
@@ -1554,7 +1542,7 @@ object ExtensionBridge {
         val fresh = rewritten
             .filter { !alreadyReturned(it) }
         // Raw signed playable links are NEVER parked
-        // (1.23.37): a signed copy merged minutes
+        // : a signed copy merged minutes
         // later on retry / switch-back is an aged or
         // single-use link dressed as fresh. It still
         // publishes live below — Quality merges it
@@ -1613,7 +1601,7 @@ object ExtensionBridge {
                     parkable.map { outcome.identity }
                 )
             ) { old, add ->
-                // Identity-aware distinct (gate P1-3):
+                // Identity-aware distinct:
                 // JP/EN sharing URL/title/tracks both
                 // survive the parked merge, each with
                 // its own aligned identity.
@@ -1684,12 +1672,11 @@ object ExtensionBridge {
      * live and the failover ladder gains it. 30-minute life:
      * nothing here is a fetched link yet, only the source's
      * own server list for this episode.
-     */
 
     /** Stated height from a title: 1080p, 1280x720,
-     *  or a bare known height token (720). One parser
-     *  for stated variants so dimension/bare titles
-     *  never lose 720p (1.23.31). */
+     * or a bare known height token (720). One parser
+     * for stated variants so dimension/bare titles
+     * never lose 720p. */
     internal fun statedHeightFromTitle(
         title: String
     ): Int? {
@@ -1743,7 +1730,7 @@ object ExtensionBridge {
                 .newKeySet<String>()
         val draining = java.util.concurrent.atomic.AtomicBoolean(false)
         @Volatile var drainJob: kotlinx.coroutines.Job? = null
-        // Details fill pause (1.23.30): playback
+        // Details fill pause: playback
         // buffering pauses NEW details launches;
         // in-flight slots finish. Set by the player.
         @Volatile var detailsPaused: Boolean = false
@@ -1757,7 +1744,7 @@ object ExtensionBridge {
         // drain holds off the opening buffer.
         @Volatile var firstFrameSeen: Boolean = false
         @Volatile var bufferedAheadMs: Long = 0L
-        // Challenge/429-retained drain domains (1.23.18):
+        // Challenge/429-retained drain domains:
         // held on the pending set so opening Quality can
         // clear them for one fresh retained-domain retry
         // instead of the drain forgetting them at exit.
@@ -1765,7 +1752,7 @@ object ExtensionBridge {
             java.util.Collections.synchronizedSet(
                 mutableSetOf<String>()
             )
-        // Verdict carried per failed slot (1.23.25):
+        // Verdict carried per failed slot:
         // the row shows WHY this exact server failed
         // (server-vs-ours, short reason), not a generic
         // "Didn't answer" re-derived at publish time.
@@ -1782,7 +1769,7 @@ object ExtensionBridge {
             verdictByKey[hosterKey(hoster)]
 
         // Slot state BESIDE the extension object
-        // (1.23.27): listed / not-tried / failed /
+        // : listed / not-tried / failed /
         // ready / playing lives in this ledger,
         // never written onto hoster.status — our
         // failure must not poison the extension's
@@ -1807,9 +1794,9 @@ object ExtensionBridge {
         }
 
         /** THE playing slot: demotes every other
-         *  playing slot to ready (playing <= 1).
-         *  First-frame only (1.23.29) — extraction
-         *  success marks ready + candidate below. */
+         * playing slot to ready (playing <= 1).
+         * First-frame only — extraction
+         * success marks ready + candidate below. */
         fun markPlaying(hoster: Hoster) {
             ledger.markPlaying(hosterKey(hoster))
         }
@@ -1817,7 +1804,7 @@ object ExtensionBridge {
         @Volatile var candidatePlayingSlotId: String = ""
 
         /** Extraction landed: ready, and the candidate
-         *  noteFirstFrame will promote to playing. */
+         * noteFirstFrame will promote to playing. */
         fun markReadyCandidate(hoster: Hoster) {
             candidatePlayingSlotId = hosterKey(hoster)
             ledger.mark(
@@ -1851,7 +1838,7 @@ object ExtensionBridge {
                             hosterDisplayName(hoster)
                         }
                     )
-                    // Full-fact dedupe (1.23.37
+                    // Full-fact dedupe (
                     // review): URL+title alone
                     // collapsed variants differing
                     // in audio/subtitle tracks,
@@ -1885,10 +1872,10 @@ object ExtensionBridge {
             }.orEmpty()
 
         /** Every slot's stated variants as Quality
-         *  details (1.23.30): resolution field first,
-         *  else the height the title itself states;
-         *  bitrate and track languages verbatim.
-         *  Nothing is resolved or fetched here. */
+         * details: resolution field first,
+         * else the height the title itself states;
+         * bitrate and track languages verbatim.
+         * Nothing is resolved or fetched here. */
         fun statedVariantsBySlot():
             Map<String, List<StatedVariant>> =
             pendingVariantsBySlot.entries
@@ -1943,7 +1930,7 @@ object ExtensionBridge {
             pendingVariantsBySlot.values.any { it.isNotEmpty() }
 
         // A 429 this exact slot / host actually met
-        // (1.23.27): only this may plain-wait a
+        // : only this may plain-wait a
         // manual tap of that server. A source-wide
         // breaker from elsewhere never refuses an
         // untouched server.
@@ -1967,7 +1954,7 @@ object ExtensionBridge {
         }
 
         /** Plain wait for a hand tap of THIS server:
-         *  its own / its host's real 429 only. */
+         * its own / its host's real 429 only. */
         fun manualTapWaitSeconds(hoster: Hoster): Long {
             val now = System.currentTimeMillis()
             fun left(until: Long?): Long =
@@ -1994,12 +1981,12 @@ object ExtensionBridge {
             queue.remove(hoster)
 
         /** Every pickable server with its plain,
-         *  unique row label: language in plain words,
-         *  same-named servers told apart (host/stable
-         *  mark), unnamed servers still named. Dedup
-         *  is by server identity, never by name — two
-         *  "AniDB" rows (Japanese, English) are two
-         *  rows. Untried pending first, then failed. */
+         * unique row label: language in plain words,
+         * same-named servers told apart (host/stable
+         * mark), unnamed servers still named. Dedup
+         * is by server identity, never by name — two
+         * "AniDB" rows (Japanese, English) are two
+         * rows. Untried pending first, then failed. */
         fun labelledPickable(): List<Pair<Hoster, String>> {
             // Deferred-variant hosters stay VISIBLE:
             // their unresolved variants are tappable
@@ -2027,15 +2014,15 @@ object ExtensionBridge {
         }
 
         /** Take one named pending server for a hand
-         *  pick: the exact row label the viewer tapped
-         *  wins (same-named language rows extract
-         *  exactly that server); a raw source name is
-         *  the back-compat fallback, untried first,
-         *  then failed — a failed server stays
-         *  hand-pickable. */
+         * pick: the exact row label the viewer tapped
+         * wins (same-named language rows extract
+         * exactly that server); a raw source name is
+         * the back-compat fallback, untried first,
+         * then failed — a failed server stays
+         * hand-pickable. */
         /** The named server without taking it (gate
-         *  P1-5): a hand pick first checks whether this
-         *  exact server is already extracting. */
+         * P1-5): a hand pick first checks whether this
+         * exact server is already extracting. */
         fun peekByName(name: String): Hoster? =
             labelledPickable()
                 .firstOrNull {
@@ -2072,15 +2059,15 @@ object ExtensionBridge {
         }
 
         /** Tried and gave nothing: retain as a named,
-         *  tappable failed row instead of consuming it.
-         *  MOVES the server out of the untried queue
-         *  (gate P1-8): pending is published during the
-         *  walk with every server untried, so a
-         *  walk-failed server left in that queue read
-         *  as untried and the drain auto-retried it.
-         *  Failed stays failed — named, tappable, and
-         *  the drain (which pops only the untried
-         *  queue) never auto-retries it. */
+         * tappable failed row instead of consuming it.
+         * MOVES the server out of the untried queue
+         * : pending is published during the
+         * walk with every server untried, so a
+         * walk-failed server left in that queue read
+         * as untried and the drain auto-retried it.
+         * Failed stays failed — named, tappable, and
+         * the drain (which pops only the untried
+         * queue) never auto-retries it. */
         fun markFailed(
             hoster: Hoster,
             verdict:
@@ -2111,13 +2098,13 @@ object ExtensionBridge {
         }
 
         /** Union-merge newly stored servers into the
-         *  live queues (drain identity preserved). A
-         *  server explicitly stored pending again
-         *  (deadline-deferred, fresh resolve) moves
-         *  OUT of failed with its verdict cleared —
-         *  pending word wins over an older failure.
-         *  Same-named twins key apart (index+type),
-         *  so one twin's move never touches the other. */
+         * live queues (drain identity preserved). A
+         * server explicitly stored pending again
+         * (deadline-deferred, fresh resolve) moves
+         * OUT of failed with its verdict cleared —
+         * pending word wins over an older failure.
+         * Same-named twins key apart (index+type),
+         * so one twin's move never touches the other. */
         fun addPending(hosters: List<Hoster>) {
             val keys = hosters.map { hosterKey(it) }.toSet()
             failedQueue.snapshot()
@@ -2155,14 +2142,14 @@ object ExtensionBridge {
             failedQueue.snapshot()
 
         /** Every server the viewer can still pick:
-         *  untried pending first, then failed. */
+         * untried pending first, then failed. */
         fun pickableSnapshot(): List<Hoster> =
             queue.snapshot() + failedQueue.snapshot()
 
         /** Cancel-before-outcome restore (1.22.46):
-         *  the in-flight server goes back pending,
-         *  never lost; extracted/dropped servers are
-         *  consumed and never restored. */
+         * the in-flight server goes back pending,
+         * never lost; extracted/dropped servers are
+         * consumed and never restored. */
         fun restoreFront(hoster: Hoster) {
             // Back to untried pending: any failed
             // verdict for this exact slot clears, and
@@ -2183,9 +2170,9 @@ object ExtensionBridge {
         fun snapshot(): List<Hoster> = queue.snapshot()
 
         /** Remove servers that ANSWERED (pending was
-         *  published during the walk, 1.23.18): a working
-         *  server leaves pending/failed; deferred-variant
-         *  hosters are re-added by the caller. */
+         * published during the walk, ): a working
+         * server leaves pending/failed; deferred-variant
+         * hosters are re-added by the caller. */
         fun removeHosters(hosters: List<Hoster>) {
             val keys = hosters.map { hosterKey(it) }.toSet()
             queue.snapshot().filter {
@@ -2211,7 +2198,7 @@ object ExtensionBridge {
                 !hasPendingVariants()
     }
 
-    // Stable slot identity (1.23.27): the slot is
+    // Stable slot identity: the slot is
     // pinned to the hoster OBJECT when its list
     // lands — original index + unparsed opaque
     // fingerprint (policy hosterPendingKey) — and
@@ -2269,9 +2256,9 @@ object ExtensionBridge {
         }
 
     /** Verdict for a source-stated ERROR server:
-     *  shown failed, auto roads skip it, a hand tap
-     *  may still retry it. The state lives in the
-     *  pending ledger beside the object. */
+     * shown failed, auto roads skip it, a hand tap
+     * may still retry it. The state lives in the
+     * pending ledger beside the object. */
     private fun statusErrorVerdict() =
         StreamWalkPolicy.FailedServerVerdict(
             StreamWalkPolicy.ServerFault.SERVER,
@@ -2320,14 +2307,13 @@ object ExtensionBridge {
      * plain unique label + whether it already failed
      * (plain retry) or is still untried. These rows
      * live ONLY in the player's Quality/Server tab
-     * (owner, 1.23.20: no server names or buttons on
+     * (no server names or buttons on
      * the loading/error screen); a tap there calls
      * [fetchPendingManual] with [name].
-     */
     data class PendingServerRow(
         val name: String,
         val failed: Boolean,
-        // Stable slot identity (1.23.25): source+
+        // Stable slot identity: source+
         // episode+hoster key, never display label.
         val slotId: String = "",
         val rawHosterName: String = "",
@@ -2349,7 +2335,7 @@ object ExtensionBridge {
                     "", asked = false
                 )
             },
-        // Stated type, verbatim-ish (1.23.25): one of
+        // Stated type, verbatim-ish: one of
         // "sub" / "soft" / "dub" / "hard" / "" parsed
         // from hosterName / carried titles only —
         // internalData / memo are opaque, never mined.
@@ -2392,14 +2378,14 @@ object ExtensionBridge {
         _pendingServersFlow.asStateFlow()
 
     // Last slot accounting per source+episode
-    // (1.23.27), kept after the pending set itself
+    // , kept after the pending set itself
     // empties so Diagnostics / UI can always assert
     // listed = ready + notTried + failed + playing.
     private val accountingByKey = ConcurrentHashMap<
         String, StreamWalkPolicy.SlotAccounting>()
 
     /** Slot accounting for this episode's server
-     *  list, or null when no list was ever stored. */
+     * list, or null when no list was ever stored. */
     fun serverSlotAccounting(
         sourceId: Long, episodeUrl: String
     ): StreamWalkPolicy.SlotAccounting? {
@@ -2434,15 +2420,15 @@ object ExtensionBridge {
     }
 
     /** The latest MANUAL resolve's pending identity
-     *  ("sourceId|episodeUrl" + when it published).
-     *  The player only learns its serving identity
-     *  when a load SUCCEEDS, so during loading and
-     *  after failure it cannot name whose pending
-     *  servers these are — every row/tap keyed on the
-     *  serving identity was dead exactly when the
-     *  viewer needed it (1.23.20). The walk itself
-     *  knows, so the walk publishes it. Background /
-     *  prefetch / probe roads never publish here. */
+     * ("sourceId|episodeUrl" + when it published).
+     * The player only learns its serving identity
+     * when a load SUCCEEDS, so during loading and
+     * after failure it cannot name whose pending
+     * servers these are — every row/tap keyed on the
+     * serving identity was dead exactly when the
+     * viewer needed it. The walk itself
+     * knows, so the walk publishes it. Background /
+     * prefetch / probe roads never publish here. */
     data class ManualPendingIdentity(
         val key: String,
         val atMs: Long
@@ -2465,8 +2451,8 @@ object ExtensionBridge {
     }
 
     /** Publish the current rows for one
-     *  source+episode (called on every store /
-     *  outcome / pick, never on a timer). */
+     * source+episode (called on every store /
+     * outcome / pick, never on a timer). */
     private fun publishPendingServers(key: String) {
         val parts = key.split("|", limit = 2)
         if (parts.size != 2) return
@@ -2482,7 +2468,7 @@ object ExtensionBridge {
         }
     }
 
-    // One extraction per server identity (gate P1-5):
+    // One extraction per server identity:
     // pending is published DURING the walk, so a hand
     // pick (or the drain, or a second pick) could start
     // extracting a server the walk was already
@@ -2494,9 +2480,9 @@ object ExtensionBridge {
     // outcome instead of extracting again. Entries
     // remove themselves on completion.
     /** One running extraction + ITS OWN deadline
-     *  (1.23.25): a hand pick joining it waits to
-     *  deadline+1s exactly — never a fresh manual
-     *  budget, never cancelling the owner. */
+     * : a hand pick joining it waits to
+     * deadline+1s exactly — never a fresh manual
+     * budget, never cancelling the user. */
     private class InFlightExtraction(
         val deferred:
             kotlinx.coroutines.Deferred<HosterOutcome>,
@@ -2543,9 +2529,9 @@ object ExtensionBridge {
     private const val PENDING_TTL_MS = 30 * 60_000L
 
     /** Per-server budget when Quality asks for the rest:
-     *  generous (a proven-slow server answers ~35 s) but
-     *  serial, so one dead server delays only the rows
-     *  behind it, never playback. */
+     * generous (a proven-slow server answers ~35 s) but
+     * serial, so one dead server delays only the rows
+     * behind it, never playback. */
     private const val REMAINING_HOSTER_BUDGET_MS =
         StreamWalkPolicy.REMAINING_HOSTER_MS
 
@@ -2558,7 +2544,7 @@ object ExtensionBridge {
         preferredLanguage: String? = null,
         deferredOnly: List<Hoster> = emptyList(),
         // Servers that answered during the walk leave
-        // the published pending set (1.23.18).
+        // the published pending set.
         answered: List<Hoster> = emptyList(),
         // Verdict per failed slot (hosterKey ->
         // verdict), carried onto the failed rows.
@@ -2598,7 +2584,7 @@ object ExtensionBridge {
         // deletes servers the viewer could still pick.
         val existing = livePending(key)
         // Walk-failed servers are failed, never untried
-        // (gate P1-8): the during-walk publish put every
+        // : the during-walk publish put every
         // server in the untried queue, so the end-of-walk
         // store must not carry a failed server back into
         // merged pending from that snapshot — the drain
@@ -2793,9 +2779,9 @@ object ExtensionBridge {
     }
 
     /** One hoster, failures as an outcome (never thrown):
-     *  the serial walk and the Quality drain both continue
-     *  past a dead server instead of dying with it. Caller
-     *  cancellation still propagates. */
+     * the serial walk and the Quality drain both continue
+     * past a dead server instead of dying with it. Caller
+     * cancellation still propagates. */
     private suspend fun fetchHosterGuarded(
         source: AnimeCatalogueSource,
         hoster: Hoster,
@@ -2811,7 +2797,7 @@ object ExtensionBridge {
         // behind a tap. Independent of master
         // expansion, which the pick also asks for.
         representativeOnly: Boolean = false,
-        // Details-only fill (1.23.30): representative
+        // Details-only fill: representative
         // resolves, stated variants kept, and NO
         // post-processing / master-expansion HTTP
         // beyond the extension resolve.
@@ -2832,7 +2818,7 @@ object ExtensionBridge {
             abandonManual, resolveAllVariants,
             representativeOnly, detailsOnly
         ).also { it.origin = origin }
-        // Health memory (1.23.16, row 634): a playable
+        // Health memory: a playable
         // answer is remembered-working; a failure is a
         // strike — except a 429 (rate limit is not a dead
         // server) and an abandon-cap refusal (never tried).
@@ -2856,7 +2842,7 @@ object ExtensionBridge {
                 StreamWalkPolicy.isTimeoutFailure(it)
             }
         // Health strike only from a manual/tap
-        // road (1.23.33): details listing (1.23.32),
+        // road: details listing,
         // prefetch and the self-test probe carry
         // manual=false and must not brand a server
         // dead; a playable answer still records
@@ -2903,14 +2889,13 @@ object ExtensionBridge {
 
     /**
      * NO-OP by design: the automatic details fill
-     * (1.23.30) is started by the PLAYER after the
+     * is started by the PLAYER after the
      * first frame through [loadAllServers], never
      * from here, so opening Quality or starting
      * playback extracts nothing by itself and the
      * fill can never slow the first frame.
      * Signature kept so existing callers compile
      * unchanged; every parameter is ignored.
-     */
     fun fetchRemaining(
         sourceId: Long, episodeUrl: String,
         preferredType: String? = null,
@@ -2924,10 +2909,10 @@ object ExtensionBridge {
     }
 
     /** How a details-fill start answered. The
-     *  caller must tell "nothing to check" (settle,
-     *  auto identity spent) from "a fill is still
-     *  unwinding/running" (wait/retry the CAS,
-     *  never burn the auto identity — gate P1-4). */
+     * caller must tell "nothing to check" (settle,
+     * auto identity spent) from "a fill is still
+     * unwinding/running" (wait/retry the CAS,
+     * never burn the auto identity — ). */
     enum class LoadAllStart {
         STARTED, NOTHING_PENDING, ALREADY_RUNNING
     }
@@ -2945,7 +2930,7 @@ object ExtensionBridge {
     )
 
     /**
-     * Details fill / Load all (1.23.30, owner rule
+     * Details fill / Load all (user rule
      * superseding tap-only): like other apps, all
      * listed servers show from the start and their
      * DETAILS — quality/type/audio/subtitle facts —
@@ -2975,10 +2960,10 @@ object ExtensionBridge {
      * all retry: failed slots are asked again.
      * The AUTOMATIC fill passes false — an
      * already-failed server is never re-asked
-     * behind the viewer's back (gate P1-3); it
+     * behind the viewer's back; it
      * stays named/tappable and manual Load all
      * is its retry. Every exit of a started fill
-     * sends a final progress note (gate P1-2).
+     * sends a final progress note.
      * [manual] names the CALLER's origin: the
      * automatic after-first-frame fill passes
      * false, the viewer's Load all tap passes
@@ -2988,7 +2973,6 @@ object ExtensionBridge {
      * either way — a listing road never strikes
      * health, manual or not. Default false keeps
      * existing callers on the automatic reading.
-     */
     fun loadAllServers(
         sourceId: Long,
         episodeUrl: String,
@@ -3075,7 +3059,7 @@ object ExtensionBridge {
                 java.util.concurrent.atomic.AtomicInteger(0)
             val doneCount =
                 java.util.concurrent.atomic.AtomicInteger(0)
-            // Guaranteed final note (gate P1-2):
+            // Guaranteed final note:
             // EVERY exit — normal, epoch superseded,
             // worker throw, cancel, last slot taken
             // by a hand pick — settles the UI's
@@ -3196,7 +3180,7 @@ object ExtensionBridge {
                                 pending.restoreFront(hoster)
                                 throw e
                             }
-                            // Owner cancelled it: not
+                            // User cancelled it: not
                             // tried by us, restore and
                             // move on serially.
                             pending.restoreFront(hoster)
@@ -3223,7 +3207,7 @@ object ExtensionBridge {
                         if (taken == null) {
                             // A hand pick took it first:
                             // exactly once still holds.
-                            // Note it (gate P1-2): as
+                            // Note it: as
                             // the last slot this was the
                             // exit that never settled
                             // loadAllRunning.
@@ -3272,7 +3256,6 @@ object ExtensionBridge {
                                                     REMAINING_HOSTER_BUDGET_MS,
                                                     // Details
                                                     // only
-                                                    // (1.23.30):
                                                     // representative
                                                     // resolves,
                                                     // stated
@@ -3347,7 +3330,7 @@ object ExtensionBridge {
                     }
                     when {
                         // READY only with a playable
-                        // video in hand (1.23.37): a
+                        // video in hand: a
                         // placeholder-only answer
                         // (stated variants, nothing
                         // usable yet) is pending
@@ -3401,7 +3384,7 @@ object ExtensionBridge {
                         outcome.pendingVariants
                             .isNotEmpty() -> {
                             // Placeholder-only
-                            // (1.23.37): stated
+                            // : stated
                             // variants kept for their
                             // tap, nothing playable
                             // yet. Pending
@@ -3437,7 +3420,7 @@ object ExtensionBridge {
                             pending.restoreFront(hoster)
                         }
                         else -> {
-                            // 1.23.32: a DETAILS failure
+                            // : a DETAILS failure
                             // is not a dead server. The
                             // extension's getVideoList
                             // is full extraction for
@@ -3510,7 +3493,7 @@ object ExtensionBridge {
                             }
                         }
                     }
-                    // 1.23.32: details failure parks no
+                    // : details failure parks no
                     // dropped row — server stays a
                     // tappable pending row, not failed.
                     if (live() &&
@@ -3587,7 +3570,7 @@ object ExtensionBridge {
                     return rateLimited
                     }
                 }
-                // Bounded details workers (1.23.30):
+                // Bounded details workers:
                 // at most detailsCap slots extract at
                 // once, one per host lane; buffering
                 // pauses new launches; a 429 or a
@@ -3639,7 +3622,7 @@ object ExtensionBridge {
                 // in-flight slot (scheduler cancelled
                 // so nothing new launches) instead of
                 // extracting on beside the final
-                // note (gate P1-2).
+                // note.
                 var workerFailure: Throwable? = null
                 workers.forEach { worker ->
                     try {
@@ -3671,7 +3654,7 @@ object ExtensionBridge {
                 scheduler.cancel()
             } finally {
                 // Settle on JOB completion, not body
-                // exit (gate P1-2/P1-4): cancelled
+                // exit: cancelled
                 // workers may still be restoring
                 // their slots after this finally, and
                 // releasing the CAS / noting final
@@ -3725,25 +3708,25 @@ object ExtensionBridge {
     }
 
     /** Stop the details fill for this episode
-     *  (leave / episode / source / server switch,
-     *  Stop row, a hand pick): cancels the actual
-     *  job — in-flight extractions are cancelled
-     *  and their slots restored not-tried, servers
-     *  behind them are never asked. Closing the
-     *  panel does NOT call this: details keep
-     *  filling while playing. A manual pending
-     *  pick is not the fill and is not stopped by
-     *  this. Pending rows stay listed. */
+     * (leave / episode / source / server switch,
+     * Stop row, a hand pick): cancels the actual
+     * job — in-flight extractions are cancelled
+     * and their slots restored not-tried, servers
+     * behind them are never asked. Closing the
+     * panel does NOT call this: details keep
+     * filling while playing. A manual pending
+     * pick is not the fill and is not stopped by
+     * this. Pending rows stay listed. */
     fun cancelDrain(sourceId: Long, episodeUrl: String) {
         pendingByKey["$sourceId|$episodeUrl"]
             ?.drainJob?.cancel()
     }
 
     /** Pause/resume NEW details launches while
-     *  playback buffers (1.23.30): in-flight slots
-     *  finish, nothing new starts until playback
-     *  is ready again, so details never compete
-     *  with a rebuffer. */
+     * playback buffers: in-flight slots
+     * finish, nothing new starts until playback
+     * is ready again, so details never compete
+     * with a rebuffer. */
     fun setDetailsPaused(
         sourceId: Long, episodeUrl: String,
         paused: Boolean
@@ -3753,9 +3736,9 @@ object ExtensionBridge {
     }
 
     /** One stated variant's details for Quality
-     *  (1.23.30): height/bitrate/track languages
-     *  exactly as the extension stated them,
-     *  before any resolve of that variant. */
+     * : height/bitrate/track languages
+     * exactly as the extension stated them,
+     * before any resolve of that variant. */
     data class StatedVariant(
         val slotId: String,
         val height: Int?,
@@ -3766,11 +3749,11 @@ object ExtensionBridge {
     )
 
     /** Stated variants kept per slot for this
-     *  episode (details fill + hand picks): the
-     *  full stated quality list per server, shown
-     *  without resolving each variant; a quality
-     *  tap resolves exactly that variant through
-     *  [resolvePendingVariantForQuality]. */
+     * episode (details fill + hand picks): the
+     * full stated quality list per server, shown
+     * without resolving each variant; a quality
+     * tap resolves exactly that variant through
+     * [resolvePendingVariantForQuality]. */
     fun statedVariantsBySlot(
         sourceId: Long, episodeUrl: String
     ): Map<String, List<StatedVariant>> {
@@ -3798,11 +3781,10 @@ object ExtensionBridge {
      * way (capped, so repeated Load-all taps cannot
      * loop the tap forever). Caller cancellation
      * still propagates.
-     */
     private suspend fun cancelAndJoinDrain(
         pending: PendingHosters
     ): Boolean {
-        // ONE total 5s join (1.23.29): a replacement
+        // ONE total 5s join: a replacement
         // Load-all shares the same deadline, never a
         // fresh 5s per round (was up to 15s).
         val joinDeadlineMs = System.currentTimeMillis() +
@@ -3845,14 +3827,13 @@ object ExtensionBridge {
      * The player reached its first frame for this
      * source+episode: marks the playing slot and
      * records Diagnostics. The player then starts
-     * the details fill (1.23.30) — after the first
+     * the details fill — after the first
      * frame, so it never slows playback start.
      * [serverLabel] / [height] name what actually
      * played in Diagnostics — labels only, never a
      * URL.
-     */
     /** Advance proof: position moved >=4s past
-     *  first frame — only now health records. */
+     * first frame — only now health records. */
     fun noteAdvanceProof(sourceId: Long) {
         if (sourceId != 0L) SourceHealth.markStreamReady(sourceId)
     }
@@ -3870,9 +3851,9 @@ object ExtensionBridge {
         slotId: String = ""
     ) {
         livePending("$sourceId|$episodeUrl")?.let {
-            // markPlaying FIRST FRAME only (1.23.29):
+            // markPlaying FIRST FRAME only:
             // extraction success alone never counts a
-            // server as playing (black stream proof).
+            // server as playing (black stream check).
             val playSlot = slotId.trim()
                 .ifBlank { it.candidatePlayingSlotId }
             if (playSlot.isNotBlank()) {
@@ -3895,12 +3876,12 @@ object ExtensionBridge {
     }
 
     /** Details fill yields to the viewer's tap
-     *  (1.23.30): a Resume/Play tap (or any manual
-     *  resolve — source/server switch, failover)
-     *  cancels every running fill outright.
-     *  In-flight slots restore to not-tried; the
-     *  fill restarts only after the next first
-     *  frame or a fresh Load-all tap. */
+     * : a Resume/Play tap (or any manual
+     * resolve — source/server switch, failover)
+     * cancels every running fill outright.
+     * In-flight slots restore to not-tried; the
+     * fill restarts only after the next first
+     * frame or a fresh Load-all tap. */
     fun yieldDrainsToManualTap() {
         pendingByKey.values.forEach {
             it.drainJob?.cancel()
@@ -3908,17 +3889,17 @@ object ExtensionBridge {
     }
 
     /** Plain labels of the servers still pickable for
-     *  this episode (skipped/untried by the walk,
-     *  retained behind the Quality drain, failed but
-     *  tappable) — the Quality/Server panels show them
-     *  as tappable rows and a tap extracts exactly that
-     *  server ([fetchPendingManual] matches the label).
-     *  Every server is listed once: dedup is by server
-     *  identity, never by name, so same-named Japanese
-     *  and English rows both stay visible; unnamed
-     *  servers are named by their stated language.
-     *  Untried first, then failed; the preferred/
-     *  remembered language leads inside each group. */
+     * this episode (skipped/untried by the walk,
+     * retained behind the Quality drain, failed but
+     * tappable) — the Quality/Server panels show them
+     * as tappable rows and a tap extracts exactly that
+     * server ([fetchPendingManual] matches the label).
+     * Every server is listed once: dedup is by server
+     * identity, never by name, so same-named Japanese
+     * and English rows both stay visible; unnamed
+     * servers are named by their stated language.
+     * Untried first, then failed; the preferred/
+     * remembered language leads inside each group. */
     fun pendingServerNames(
         sourceId: Long, episodeUrl: String
     ): List<String> =
@@ -3926,18 +3907,18 @@ object ExtensionBridge {
             .map { it.name }
 
     /** Tappable pending/failed rows for this
-     *  source+episode, untried first then failed,
-     *  preferred language leading, known-dead last
-     *  but visible. Same order as
-     *  [pendingServerNames]; [pendingServersFlow]
-     *  publishes this incrementally during loading. */
+     * source+episode, untried first then failed,
+     * preferred language leading, known-dead last
+     * but visible. Same order as
+     * [pendingServerNames]; [pendingServersFlow]
+     * publishes this incrementally during loading. */
     fun pendingServerRows(
         sourceId: Long, episodeUrl: String
     ): List<PendingServerRow> {
         val pending = livePending("$sourceId|$episodeUrl")
             ?: return emptyList()
         // Failed state lives beside the object in
-        // the pending ledger/queue (1.23.27), never
+        // the pending ledger/queue, never
         // read back off a status we wrote onto the
         // extension's hoster. A source-stated ERROR
         // hoster was stored failed at list time.
@@ -3952,7 +3933,7 @@ object ExtensionBridge {
                     ) 1 else 0
                 }.thenBy {
                     // Source-selected server leads its
-                    // group (1.23.25).
+                    // group.
                     if (it.value.first.selected) 0 else 1
                 }.thenBy {
                     StreamWalkPolicy.languageRank(
@@ -3963,7 +3944,7 @@ object ExtensionBridge {
                     )
                 }.thenBy {
                     // Known-dead last, still visible and
-                    // tappable (1.23.16, row 634).
+                    // tappable.
                     SourceHealth.serverHealthRank(
                         sourceId,
                         serverHealthKeyOf(it.value.first)
@@ -3979,7 +3960,7 @@ object ExtensionBridge {
                     slotId = hosterKey(hoster),
                     rawHosterName = hoster.hosterName,
                     // ORIGINAL list index, never the
-                    // display position (1.23.25).
+                    // display position.
                     hosterIndex = hosterIndexOf(hoster),
                     verdict = if (failed) {
                         pending.verdictFor(hoster)
@@ -4001,7 +3982,7 @@ object ExtensionBridge {
                         Hoster.State.ERROR
                     ) {
                         // Stated ERROR, not FAILED
-                        // (1.23.33): the row stays
+                        // : the row stays
                         // tappable pending and still
                         // names why it was skipped.
                         statusErrorVerdict()
@@ -4030,7 +4011,7 @@ object ExtensionBridge {
             }
     }
 
-    // Last hand pick per slot (1.23.25): conversion
+    // Last hand pick per slot: conversion
     // of a PLAYABLE pick can still come back empty in
     // the player; [noteManualPickUnusable] needs the
     // exact hoster object to mark that slot failed.
@@ -4044,8 +4025,8 @@ object ExtensionBridge {
         ConcurrentHashMap<String, ManualPickRecord>()
 
     /** A racing extraction outlived its deadline+1s
-     *  join: typed DEADLINE_DEFERRED, never a cancel
-     *  of the owner and never a failed mark. */
+     * join: typed DEADLINE_DEFERRED, never a cancel
+     * of the user and never a failed mark. */
     private class ManualJoinDeferredException :
         Exception("join deadline deferred")
 
@@ -4071,14 +4052,14 @@ object ExtensionBridge {
     /**
      * The viewer's hand pick of ONE pending/skipped
      * server from the Quality/Server tab (typed
-     * answer, 1.23.25): a real manual extraction of
+     * answer, ): a real manual extraction of
      * exactly that server inside ONE total budget
      * ([StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS]),
      * bypassing the walk's domain gate and the Sub/Dub
      * non-crossing gate entirely (the hand pick always
      * works — even a server the source stated ERROR).
      * No source-wide breaker refuses this tap
-     * (1.23.27): only a 429 this exact slot or its
+     * : only a 429 this exact slot or its
      * host actually met plain-waits it; an untouched
      * server gets a fresh manual budget and is asked
      * exactly once. An already-running extraction of
@@ -4091,7 +4072,6 @@ object ExtensionBridge {
      * Load-all yields to the pick and never resumes
      * behind it; closing the panel stops Load-all,
      * never this pick.
-     */
     suspend fun fetchPendingManual(
         sourceId: Long,
         episodeUrl: String,
@@ -4111,7 +4091,7 @@ object ExtensionBridge {
         fun finishPending() {
             // No fill resumes behind a hand pick
             // here: it restarts after the pick's
-            // first frame (1.23.30).
+            // first frame.
             noteAccounting(key)
             if (pending.isEmpty()) {
                 pendingByKey.remove(key, pending)
@@ -4119,11 +4099,11 @@ object ExtensionBridge {
             publishPendingServers(key)
             noteAccountingLine(key, pending.source.name)
         }
-        // One extraction per identity (gate P1-5):
+        // One extraction per identity:
         // this exact slot may already be extracting on
         // the walk/drain road. Join that outcome to
         // ITS deadline+1s — never a second extraction,
-        // never cancelling the owner, never marking
+        // never cancelling the user, never marking
         // the slot failed because the join ran out.
         val peeked = pending.peekBySlot(hosterName)
             ?: pending.peekByName(hosterName)
@@ -4134,7 +4114,7 @@ object ExtensionBridge {
             )
         val slotId = hosterKey(peeked)
         // Only this slot's / host's own real 429 may
-        // plain-wait the tap (1.23.27). Any other
+        // plain-wait the tap. Any other
         // breaker state is another server's story and
         // never refuses this untouched server.
         val tapWait = pending.manualTapWaitSeconds(peeked)
@@ -4170,7 +4150,7 @@ object ExtensionBridge {
                 if (sharedOutcome == null) {
                     // Still running past its own deadline:
                     // deferred, row stays exactly as it
-                    // was, owner keeps running.
+                    // was, user keeps running.
                     return ManualPickResult(
                         emptyList(),
                         ManualPickState.DEADLINE_DEFERRED,
@@ -4289,7 +4269,7 @@ object ExtensionBridge {
                 // No SourceRateGate.run here: its
                 // source-wide stream breaker refused
                 // untouched servers for another
-                // server's 429 (1.23.27). This tap
+                // server's 429. This tap
                 // already passed the slot/host 429
                 // check above; a real 429 it meets is
                 // noted below, once, with no retry.
@@ -4334,7 +4314,7 @@ object ExtensionBridge {
                                             expandAuto = false,
                                             manual = true,
                                             // Representative-
-                                            // first (1.23.29):
+                                            // first:
                                             // only the tapped
                                             // server's
                                             // representative
@@ -4498,7 +4478,7 @@ object ExtensionBridge {
                     pending.removeHosters(listOf(hoster))
                 }
                 // Ready candidate only: playing is
-                // marked on first frame (1.23.29).
+                // marked on first frame.
                 pending.markReadyCandidate(hoster)
                 SourceRateGate.noteStreamSuccess(
                     pending.source
@@ -4506,7 +4486,7 @@ object ExtensionBridge {
             }
             ManualPickState.FAILED -> {
                 // Creator origin gates the FAILED
-                // mark (1.23.38): a joined details/
+                // mark: a joined details/
                 // load-all outcome restores pending.
                 if (StreamWalkPolicy.originManual(
                         outcome.origin
@@ -4613,7 +4593,7 @@ object ExtensionBridge {
                 videos = outcome.videos
             )
         }
-        // Only FAILED parks dropped (1.23.25); a
+        // Only FAILED parks dropped; a
         // playable pick parks its videos alone.
         if (live() && (state ==
                 ManualPickState.PLAYABLE ||
@@ -4678,23 +4658,23 @@ object ExtensionBridge {
             ?.pendingVariants(slotId).orEmpty()
 
     /** Quality-tap resolve (1.23.29): resolve exactly
-     *  the kept variant the viewer tapped (slot +
-     *  height/title/bitrate), serially, inside ONE
-     *  20s tap deadline (1.23.37,
-     *  [StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS]):
-     *  the drain cancel-and-join, the variant-mutex
-     *  wait, the fresh resolve and the legacy leg
-     *  all draw from that one deadlineAt, never a
-     *  fresh budget stacked behind each leg. Null =
-     *  no kept variant matches or none states a
-     *  usable address. An initialized variant with
-     *  a usable unsigned address plays as stated;
-     *  an initialized placeholder must resolve, and
-     *  an initialized signed address resolves fresh
-     *  with the signed original as fallback only
-     *  ([variantNeedsFreshResolve]). A 429
-     *  propagates — including this slot's / host's
-     *  own scoped wait the drain just met. */
+     * the kept variant the viewer tapped (slot +
+     * height/title/bitrate), serially, inside ONE
+     * 20s tap deadline (
+     * [StreamWalkPolicy.MANUAL_PENDING_TOTAL_MS]):
+     * the drain cancel-and-join, the variant-mutex
+     * wait, the fresh resolve and the legacy leg
+     * all draw from that one deadlineAt, never a
+     * fresh budget stacked behind each leg. Null =
+     * no kept variant matches or none states a
+     * usable address. An initialized variant with
+     * a usable unsigned address plays as stated;
+     * an initialized placeholder must resolve, and
+     * an initialized signed address resolves fresh
+     * with the signed original as fallback only
+     * ([variantNeedsFreshResolve]). A 429
+     * propagates — including this slot's / host's
+     * own scoped wait the drain just met. */
     suspend fun resolvePendingVariantForQuality(
         sourceId: Long,
         episodeUrl: String,
@@ -4711,7 +4691,7 @@ object ExtensionBridge {
             ?: return null
         val kept = pending.pendingVariants(slotId)
         if (kept.isEmpty()) return null
-        // Scored AND-match (1.23.36): title+height+
+        // Scored AND-match: title+height+
         // bitrate > height+bitrate > height+title >
         // height-only-if-unique. Ambiguous = null,
         // never first-guess wrong variant.
@@ -4748,7 +4728,7 @@ object ExtensionBridge {
             winners.map { it.first.video.videoUrl }
                 .distinct().size > 1) return null
         val match = winners.first().first
-        // Load-all yields to the tap (1.23.37):
+        // Load-all yields to the tap:
         // cancel AND join the drain, charged to the
         // one deadline, BEFORE this variant resolves
         // — never a resolve beside the drain's own
@@ -4792,7 +4772,7 @@ object ExtensionBridge {
      * viewer's tap, serially, inside the ONE
      * [deadlineAtMs] the tap fixed (default: now +
      * [budget], computed before the mutex so the
-     * mutex wait is charged to it, 1.23.37). The
+     * mutex wait is charged to it, ). The
      * fresh resolve and the legacy leg each get
      * only what remains of that deadline — legacy
      * never stacks a fresh half-budget behind a
@@ -4810,7 +4790,6 @@ object ExtensionBridge {
      * propagates as-is (hard stop: the caller
      * plain-waits, nothing retries, and the signed
      * fallback never dresses a 429 as success).
-     */
     suspend fun resolveVariantManual(
         source: AnimeCatalogueSource,
         video: Video,
@@ -4831,7 +4810,7 @@ object ExtensionBridge {
             )
         }
         // Strip verified in-stream audio on this
-        // road too (every road, 1.23.37), off the
+        // road too (every road, ), off the
         // caller's thread and inside the tap
         // deadline; a signed master is never
         // fetched for it (fetchPlaylistOutcome
@@ -4903,11 +4882,11 @@ object ExtensionBridge {
         var resolvedNormalized = resolved
             ?.takeIf { it.status != Video.State.ERROR }
             ?.let { normalized(it) }
-        // Legacy shape (1.23.31): videoUrl "null"/
+        // Legacy shape: videoUrl "null"/
         // blank with getVideoUrl implemented — ask
         // it once on the tap, like other apps,
         // instead of "unusable link shape". Only
-        // the deadline's remainder (1.23.37): a
+        // the deadline's remainder: a
         // resolve that spent the tap leaves the
         // legacy leg nothing, never a fresh budget.
         val legacyLeftMs = remainingMs()
@@ -4999,7 +4978,6 @@ object ExtensionBridge {
      * else is asked. A 429 plain-waits this slot/host
      * only and stops; an embed 429 never strikes the
      * source-wide breaker.
-     */
     suspend fun fetchSubtitleDonorManual(
         sourceId: Long,
         episodeUrl: String,
@@ -5363,14 +5341,13 @@ object ExtensionBridge {
 
     /**
      * The player converted a PLAYABLE pick's videos
-     * and got ZERO usable links (1.23.25): that exact
+     * and got ZERO usable links: that exact
      * slot is marked failed with [reason] as its
      * verdict, its parked copy is withdrawn, and a
      * dropped row parks so Quality names it honestly
      * instead of leaving a working-looking row that
      * cannot play. Returns false when the slot is no
      * longer known (stale list) — nothing is guessed.
-     */
     fun noteManualPickUnusable(
         sourceId: Long,
         episodeUrl: String,
@@ -5466,7 +5443,6 @@ object ExtensionBridge {
      * next), or null when no pending server remains. The
      * answer also parks/publishes like a Quality drain, so
      * a coincidentally playing episode gains it too.
-     */
     suspend fun fetchNextPending(
         source: AnimeCatalogueSource,
         episode: SEpisode,
@@ -5475,7 +5451,7 @@ object ExtensionBridge {
     ): List<Video>? {
         val key = droppedKey(source, episode)
         val pending = livePending(key) ?: return null
-        // Caller origin (1.23.37 review): manual=true
+        // Caller origin: manual=true
         // is the viewer's own test tap — manual lane,
         // manual breaker reading, TAP origin strike.
         // Default false is the background self-test:
@@ -5483,7 +5459,7 @@ object ExtensionBridge {
         // try is never consumed here, and a real 429
         // notes as a background-origin strike.
         // Self-test continuation is never a Play/
-        // Tap strike (1.23.38), manual lane or not.
+        // Tap strike, manual lane or not.
         val origin = StreamWalkPolicy.RoadOrigin.SELF_TEST
         (if (manual) {
             SourceRateGate
@@ -5501,7 +5477,7 @@ object ExtensionBridge {
         fun live(): Boolean =
             epoch == 0L || epochLive(key, epoch)
         // Source-stated ERROR: the auto road never
-        // extracts it (1.23.25) — mark it failed and
+        // extracts it — mark it failed and
         // let the caller ask for the next server. A
         // hand tap may still retry it.
         pending.snapshot().firstOrNull()
@@ -5510,12 +5486,12 @@ object ExtensionBridge {
                 pending.pop()
                 // Stated error on self-test road:
                 // rotate pending, never FAILED mark
-                // (1.23.38); hand tap may retry.
+                // ; hand tap may retry.
                 pending.addPending(listOf(errorHoster))
                 publishPendingServers(key)
                 return emptyList()
             }
-        // Restore-on-cancel (1.22.46 P1-D): pop is
+        // Restore-on-cancel: pop is
         // not consumption until an outcome exists.
         var taken: Hoster? = null
         val outcome = try {
@@ -5531,7 +5507,7 @@ object ExtensionBridge {
                 val hoster = pending.pop()
                     ?: return@run null
                 taken = hoster
-                // Join-or-create (gate P1-5): never a
+                // Join-or-create: never a
                 // second extraction of one identity.
                 val (deferred, owned) =
                     synchronized(inFlightExtractions) {
@@ -5623,7 +5599,7 @@ object ExtensionBridge {
                 taken?.let { pending.restoreFront(it) }
             } else {
                 // Self-test failure rotates pending
-                // (1.23.38): untapped server never
+                // : untapped server never
                 // marked FAILED by a probe.
                 taken?.let {
                     pending.remove(it)
@@ -5737,7 +5713,6 @@ object ExtensionBridge {
      * (or the deadline cut the walk) does this throw
      * [AllHostersFailedException] naming each tried
      * server and its plain reason.
-     */
     suspend fun videos(
         source: AnimeCatalogueSource,
         episode: SEpisode,
@@ -5763,7 +5738,7 @@ object ExtensionBridge {
         // first walk; untried servers stay pending for
         // fetchNextPending's one-at-a-time continuation.
         probeBudgetMs: Long? = null,
-        // Auto-failover type gate (1.22.46): when true
+        // Auto-failover type gate: when true
         // and every hoster states the other Sub/Dub
         // side, extraction is skipped BEFORE any
         // server is tried (hoster-name evidence, not
@@ -5771,7 +5746,7 @@ object ExtensionBridge {
         // exclusive picks pass false — hand pick
         // always works.
         autoTypeGate: Boolean = false,
-        // Unlock-door road (reviewer P1): ONLY the
+        // Unlock-door road: ONLY the
         // player's own play/switch roads record a
         // video-server door. Downloads (manual=true
         // for the rate gate) and the source self-test
@@ -5781,7 +5756,7 @@ object ExtensionBridge {
         // Show identity carried into the door so the
         // player adopts only its own show's door.
         doorMediaId: Int? = null,
-        // Actual creator origin (1.23.38): download
+        // Actual creator origin: download
         // resolves ride manual=true for the rate
         // gate but must never strike/park as Play.
         origin: StreamWalkPolicy.RoadOrigin? = null
@@ -5793,7 +5768,7 @@ object ExtensionBridge {
         if (manual && probeBudgetMs == null) {
             Diagnostics.beginAttempt()
         }
-        // Resolve epoch (1.22.46 P1-E): this resolve
+        // Resolve epoch: this resolve
         // supersedes any earlier one for the same
         // source+episode; abandonment supersedes
         // this one. Late side-effects check it.
@@ -5873,7 +5848,7 @@ object ExtensionBridge {
                 }
             val late = parked?.videos.orEmpty()
             val lateDropped = parked?.dropped.orEmpty()
-            // Identity-aware merge (gate P1-3): walk
+            // Identity-aware merge: walk
             // videos and parked answers carry aligned
             // identities; distinct is by identity key,
             // so JP/EN sharing URL/title/tracks both
@@ -5902,7 +5877,7 @@ object ExtensionBridge {
                             videoIdentityKey(video, identity)
                         )
                     }
-                    // Source order is the truth (1.22.34
+                    // Source order is the truth (
                     // fast restore): only the source's
                     // own preferred flag leads;
                     // resolution must not reorder what
@@ -5941,7 +5916,6 @@ object ExtensionBridge {
             // gates BOTH roads in: the dropped-server
             // fallback must not record the door the
             // rate-limited failure just refused
-            // (reviewer P1).
             if (recordDoor && live() && !result.typeSkip) {
                 val episodeNumber =
                     episode.episode_number.toInt()
@@ -6034,7 +6008,7 @@ object ExtensionBridge {
                             .joinToString("\n")
                     )
                 ) {
-                    // Watch-session door (1.22.53 Patch
+                    // Watch-session door (Patch
                     // 2, automatic recovery): the
                     // extension says its servers need a
                     // session earned in a WebView on the
@@ -6083,7 +6057,7 @@ object ExtensionBridge {
             }
             // Record BEFORE any throw, so the all-failed path's
             // caller can still name every hoster that died.
-            // Epoch-guarded (1.22.46): a superseded
+            // Epoch-guarded: a superseded
             // child's dropped/returned/health writes
             // never overwrite the newer resolve's.
             val actualPlayRoad = origin?.let {
@@ -6091,7 +6065,7 @@ object ExtensionBridge {
             } ?: (manual && probeBudgetMs == null)
             if (!live() || !actualPlayRoad) {
                 // Background/download/self-test roads
-                // park no dropped rows (1.23.38).
+                // park no dropped rows.
             } else if (allDropped.isNotEmpty()) {
                 // Cap: callers that never consume (downloads,
                 // self-test) must not grow this without bound.
@@ -6102,11 +6076,11 @@ object ExtensionBridge {
             }
             if (allVideos.isEmpty()) {
                 // Stream health separate from catalog
-                // (1.22.44): extraction failing marks the
+                // : extraction failing marks the
                 // stream road, never the catalog verdict.
                 // A type-gate skip is not a stream
                 // failure, and a superseded epoch marks
-                // nothing (1.22.46).
+                // nothing.
                 if (live() && !result.typeSkip &&
                     actualPlayRoad
                 ) {
@@ -6123,7 +6097,7 @@ object ExtensionBridge {
             }
             // Local proxy (HttpServer contract): a source that
             // emitted PLACEHOLDER_URL video/subtitle/audio URLs
-            // gets its createHttpServer() started here — the one
+            // gets its createHttpServer started here — the one
             // choke point every road (player, prefetch,
             // downloads, self-test) resolves through — and the
             // placeholder rewritten to the live server URL.
@@ -6139,8 +6113,8 @@ object ExtensionBridge {
                 },
                 videos = allVideos
             )
-            // Hoster identity registration (1.23.18 +
-            // gate P1-3): the aligned identity of each
+            // Hoster identity registration (+
+            // ): the aligned identity of each
             // merged video registers on its rewritten
             // instance directly — no dedupe-keyed map
             // in between for JP/EN sharing URL/title/
@@ -6159,7 +6133,7 @@ object ExtensionBridge {
             // What this resolve handed out, by identity
             // key: a hoster landing a breath later must
             // not park/publish a copy of it as if it
-            // were new (reviewer P1), while the other
+            // were new, while the other
             // language at the same URL still may.
             if (live()) {
                 returnedByKey[key] =
@@ -6175,9 +6149,9 @@ object ExtensionBridge {
                 SourceRateGate.noteStreamSuccess(source) {
                     live()
                 }
-                // Health only after advance proof (1.23.35), not extraction.
+                // Health only after advance check, not extraction.
                 // A previous episode's details fill
-                // is cancelled outright (1.23.30);
+                // is cancelled outright;
                 // this episode's fill starts only
                 // after its first frame.
                 if (recordDoor) {
@@ -6191,7 +6165,7 @@ object ExtensionBridge {
             rewritten
         }
         } finally {
-            // Stage cleared at resolve end (owner only).
+            // Stage cleared at resolve end (user only).
             clearResolveStage(manual)
         }
         }
@@ -6204,7 +6178,7 @@ object ExtensionBridge {
         // Auto type-gate skip: not a stream failure.
         val typeSkip: Boolean = false,
         // The marker-carrying hoster's stated type /
-        // language / resolution (reviewer P1): carried
+        // language / resolution: carried
         // into the Unlock door so the post-unlock retry
         // asks for the same side/quality that failed,
         // never the viewer's Sub default for a Dub door.
@@ -6218,7 +6192,7 @@ object ExtensionBridge {
         // page when one validated. Null = no door.
         val doorHost: String? = null,
         val doorTargetUrl: String? = null,
-        // Hoster identity aligned with [videos] (1.23.18):
+        // Hoster identity aligned with [videos]:
         // the flatMap must not drop which server each
         // video came from.
         val identities: List<HosterIdentity> = emptyList()
@@ -6235,15 +6209,15 @@ object ExtensionBridge {
         val displayName: String = "",
         // Play road resolved the preferred/representative
         // videos only; variants with no usable stated
-        // address defer to the Quality drain (1.23.16,
-        // row 635), so the walk keeps this hoster
+        // address defer to the Quality drain (
+        // ), so the walk keeps this hoster
         // pending for that drain.
         val deferredVariants: Boolean = false,
-        // Typed hoster identity (1.23.18): threaded to
+        // Typed hoster identity: threaded to
         // every video this outcome carries.
         val identity: HosterIdentity = HosterIdentity(),
         // Candidate deadline cut the resolve loop
-        // (1.23.25): stated links rode, the rest was
+        // : stated links rode, the rest was
         // NOT tried in time. Even with empty videos
         // this is pending/tappable, never failed, and
         // its dropped row is suppressed (the timeout
@@ -6252,7 +6226,7 @@ object ExtensionBridge {
         // Unresolved variants kept for a tap: never
         // hidden, never auto-resolved behind playback.
         val pendingVariants: List<Video> = emptyList(),
-        // Creator road origin (1.23.37 review),
+        // Creator road origin,
         // stamped by fetchHosterGuarded — the road
         // that CREATED this extraction, never a
         // road that merely joined it raced. Strike
@@ -6265,13 +6239,13 @@ object ExtensionBridge {
     )
 
     /** Crude type read of a server/video name — ordering
-     *  only; the player's own parse stays the display
-     *  truth. */
+     * only; the player's own parse stays the display
+     * truth. */
     private fun typeOfText(text: String): String =
         StreamWalkPolicy.statedType(text)
 
     // Hoster-name type wins; mixed carried titles
-    // read unstated (1.22.46, policy statedTypeOf).
+    // read unstated.
     private fun statedTypeOf(hoster: Hoster): String =
         // Whole-word evidence only: hoster name,
         // stated status text, carried video titles,
@@ -6302,9 +6276,9 @@ object ExtensionBridge {
         )
 
     /** Stated type / language / resolution of one
-     *  hoster, from its name and carried titles — the
-     *  facts an Unlock door remembers for its retry.
-     *  Unstated stays unstated; nothing is invented. */
+     * hoster, from its name and carried titles — the
+     * facts an Unlock door remembers for its retry.
+     * Unstated stays unstated; nothing is invented. */
     private fun doorFactsOf(
         hoster: Hoster
     ): Triple<String, String, Int?> {
@@ -6324,16 +6298,16 @@ object ExtensionBridge {
     }
 
     /** Unlock-video-server door candidate for one failed
-     *  hoster: (host, exact target page or null), or null
-     *  for no door. Marker road first — a source-emitted
-     *  marker names the host, and the hoster's own URL
-     *  rides as the exact target when it sits on that
-     *  host. Otherwise the door is host-synthesised from
-     *  the failed hoster's embed/file URL, on CHALLENGE
-     *  evidence only (never a 429, a timeout, or a plain
-     *  refusal — [UnlockHostMarker.synthesisedDoor]
-     *  judges). A 429 anywhere in this hoster's outcome
-     *  earns nothing through either road. */
+     * hoster: (host, exact target page or null), or null
+     * for no door. Marker road first — a source-emitted
+     * marker names the host, and the hoster's own URL
+     * rides as the exact target when it sits on that
+     * host. Otherwise the door is host-synthesised from
+     * the failed hoster's embed/file URL, on CHALLENGE
+     * evidence only (never a 429, a timeout, or a plain
+     * refusal — [UnlockHostMarker.synthesisedDoor]
+     * judges). A 429 anywhere in this hoster's outcome
+     * earns nothing through either road. */
     private fun unlockDoorCandidate(
         hoster: Hoster,
         errors: List<Throwable>,
@@ -6380,12 +6354,12 @@ object ExtensionBridge {
     )
 
     /** Parallel-launch serial key: source-root
-     *  hosters (generic/same-family on the source's
-     *  own domain) get distinct identity per server
-     *  and run parallel under the per-root cap;
-     *  external hosters serialise by family lane;
-     *  opaque AnimeX-style ids keep their domain key
-     *  exactly. See StreamWalkPolicy.hostSerialKey. */
+     * hosters (generic/same-family on the source's
+     * own domain) get distinct identity per server
+     * and run parallel under the per-root cap;
+     * external hosters serialise by family lane;
+     * opaque AnimeX-style ids keep their domain key
+     * exactly. See StreamWalkPolicy.hostSerialKey. */
     private fun hostSerialKeyOf(
         source: AnimeCatalogueSource,
         hoster: Hoster
@@ -6400,7 +6374,7 @@ object ExtensionBridge {
     )
 
     /** This hoster sits on the source's own root
-     *  (distinct embed, parallel road + hedge lane). */
+     * (distinct embed, parallel road + hedge lane). */
     private fun isSourceRootHosterOf(
         source: AnimeCatalogueSource,
         hoster: Hoster
@@ -6423,7 +6397,7 @@ object ExtensionBridge {
         }
 
     /** Walk-gate kind: timeout-only never skips
-     *  distinct siblings (StreamWalkPolicy). */
+     * distinct siblings (StreamWalkPolicy). */
     private fun failureKindOf(
         errors: List<Throwable>
     ): StreamWalkPolicy.FailureKind =
@@ -6432,7 +6406,7 @@ object ExtensionBridge {
         )
 
     /** Whole outcome is our abandon-cap refusal:
-     *  never tried — stays pending, never failed. */
+     * never tried — stays pending, never failed. */
     private fun isAbandonRefusalOutcome(
         errors: List<Throwable>
     ): Boolean = StreamWalkPolicy
@@ -6454,7 +6428,6 @@ object ExtensionBridge {
      * host stated, where the extension's road is the
      * source site itself) strikes the source breaker.
      * Returns true when the source breaker was noted.
-     */
     private fun noteRateLimitScoped(
         source: AnimeCatalogueSource,
         hoster: Hoster,
@@ -6492,7 +6465,7 @@ object ExtensionBridge {
     }
 
     /** Keep an outcome's unresolved variants beside
-     *  their slot in the live pending set. */
+     * their slot in the live pending set. */
     private fun noteOutcomeVariants(
         key: String,
         hoster: Hoster,
@@ -6505,8 +6478,8 @@ object ExtensionBridge {
     }
 
     /** First stated language by position (policy):
-     *  bare ja/en codes count, list order never
-     *  outranks what the server actually stated. */
+     * bare ja/en codes count, list order never
+     * outranks what the server actually stated. */
     private fun languageOfText(text: String): String? =
         StreamWalkPolicy.firstStatedLanguage(text)
             .ifBlank { null }
@@ -6519,7 +6492,6 @@ object ExtensionBridge {
      * source order breaks every tie, so a source with no
      * stated preference (AnimeX's good flow) is walked in
      * exactly its own order.
-     */
     private fun orderHosters(
         hosters: List<Hoster>,
         preferredType: String?,
@@ -6531,17 +6503,17 @@ object ExtensionBridge {
         // server first — the stable shape. Two narrow,
         // viewer-stated exceptions, each applied only
         // when it actually separates the list:
-        //  - preferred type: when at least two hosters
-        //    state DIFFERENT types, the viewer's
-        //    preferred side leads (source order kept
-        //    inside each type);
-        //  - preferred language: when some hoster states
-        //    the viewer's preferred language and some
-        //    does not, the stated-language rows lead
-        //    inside their type rank — the walk's budget
-        //    is spent on the language the viewer asked
-        //    for, not on whichever language the source
-        //    listed first.
+        // - preferred type: when at least two hosters
+        // state DIFFERENT types, the viewer's
+        // preferred side leads (source order kept
+        // inside each type);
+        // - preferred language: when some hoster states
+        // the viewer's preferred language and some
+        // does not, the stated-language rows lead
+        // inside their type rank — the walk's budget
+        // is spent on the language the viewer asked
+        // for, not on whichever language the source
+        // listed first.
         // With neither separation, exact source order.
         val pref = preferredType?.lowercase()
             ?.takeIf {
@@ -6588,7 +6560,7 @@ object ExtensionBridge {
         val metadataSeparates =
             preferredRanks.distinct().size > 1 ||
                 lazyRanks.distinct().size > 1
-        // Health memory (1.23.16, row 634): remembered-
+        // Health memory: remembered-
         // working first, known-dead last inside the
         // viewer's type/language separations — the walk
         // stops burning its budget on dead servers first
@@ -6601,7 +6573,7 @@ object ExtensionBridge {
         }
         val healthSeparates =
             healthRanks.distinct().size > 1
-        // Source-selected server leads (1.23.25): the
+        // Source-selected server leads: the
         // extension's own selected flag is its stated
         // default — honoured after the viewer's chosen
         // server, before type/language separations.
@@ -6655,7 +6627,6 @@ object ExtensionBridge {
      * reach a DIFFERENT language/type early instead of
      * walking five Hindi servers before the first English
      * one. The first pending server stays first.
-     */
     private fun interleaveByKind(hosters: List<Hoster>): List<Hoster> {
         if (hosters.size < 3) return hosters
         val groups = linkedMapOf<String, ArrayDeque<Hoster>>()
@@ -6743,7 +6714,7 @@ object ExtensionBridge {
         } catch (t: Throwable) {
             // No fresh server list: a previous resolve's
             // pending set must not drain as if current.
-            // Epoch-guarded (1.22.46): a superseded
+            // Epoch-guarded: a superseded
             // child removes/notes nothing.
             if (live()) {
                 pendingByKey.remove(
@@ -6761,7 +6732,7 @@ object ExtensionBridge {
             // Catalog-leg failure: no hoster was reached,
             // so the door remembers the type this resolve
             // was asked for — the retry asks for that
-            // same side, not a default (reviewer P1).
+            // same side, not a default.
             return VideosResult(
                 emptyList(), emptyList(), t,
                 doorHosterType = preferredType.orEmpty()
@@ -6789,7 +6760,7 @@ object ExtensionBridge {
                 )
             )
         }
-        // Original indices first (1.23.25): identity
+        // Original indices first: identity
         // slots key on the extension's own list
         // position before any ordering touches it.
         noteHosterIndices(hosters)
@@ -6813,7 +6784,7 @@ object ExtensionBridge {
             preferredLanguage, preferredServer,
             sourceId = source.id
         )
-        // Pending published DURING the walk (1.23.18):
+        // Pending published DURING the walk:
         // Quality opened mid-walk already names every
         // server, tappable with a fresh 18s manual
         // budget, deduped by hoster key. Answered
@@ -6823,7 +6794,7 @@ object ExtensionBridge {
         // Source-stated ERROR servers publish as
         // tappable pending rows, deferred-only so
         // the automatic fill never re-asks them
-        // (1.23.33; FAILED-sticky from listing made
+        // (FAILED-sticky from listing made
         // the fill skip them forever). The auto
         // walk still skips them; a hand tap retries.
         fun storeOrderedPending() {
@@ -6851,7 +6822,7 @@ object ExtensionBridge {
             // teaches the player its serving identity.
             noteManualPendingIdentity(source, episode)
         }
-        // Pre-extraction failover type gate (1.22.46
+        // Pre-extraction failover type gate (
         // P1-C): type known from HOSTER NAMES (not
         // only extracted video titles) — an auto
         // failover source stating only the other
@@ -6886,11 +6857,11 @@ object ExtensionBridge {
         }
 
         /** Per-server budget in the serial walk, scaled
-         *  by what the deadline still holds. Manual:
-         *  first 18s, later 15s (three full tries inside
-         *  the 48s extraction walk). Background/probe:
-         *  first 12.5s, later 11s, unchanged. One
-         *  candidate at a time, serially — no fan-out. */
+         * by what the deadline still holds. Manual:
+         * first 18s, later 15s (three full tries inside
+         * the 48s extraction walk). Background/probe:
+         * first 12.5s, later 11s, unchanged. One
+         * candidate at a time, serially — no fan-out. */
         fun budgetFor(index: Int, hoster: Hoster): Long {
             val foreground = manual && probeBudgetMs == null
             val cap = if (index == 0) {
@@ -6928,12 +6899,12 @@ object ExtensionBridge {
         var triedCount = 0
         val triedHosters = mutableListOf<Hoster>()
         var untried: List<Hoster> = ordered
-        // Bounded race like other apps (1.23.31):
+        // Bounded race like other apps:
         // weak 1 / normal 2 / powerful 3 candidates,
         // first playable exits, 429 stops launching.
         // Serial candidate-by-candidate made one slow
         // dead server hold AniSnatch for its full cap.
-        // Serial first candidate (1.23.35): parallel
+        // Serial first candidate: parallel
         // race starved AniSnatch and competed with
         // itself; first proved plays, rest pending.
         val parallelCap = 1
@@ -6943,7 +6914,7 @@ object ExtensionBridge {
             if (hoster.status == Hoster.State.ERROR) {
                 // Source stated this server is in
                 // error: auto road skips it, row shows
-                // failed, hand tap may retry (1.23.25).
+                // failed, hand tap may retry.
                 skipped += hoster to
                     "server reported an error — " +
                     "pick it in Quality to retry"
@@ -6980,7 +6951,7 @@ object ExtensionBridge {
             var firstSuccessAtMs = 0L
             var rateLimitedSeen = false
             // Extractions this walk JOINED rather than
-            // started (gate P1-5, a hand pick already
+            // started (a hand pick already
             // extracting that server): the walk collects
             // their outcome but never cancels them —
             // grace/deadline/429 stops only its own.
@@ -6994,7 +6965,7 @@ object ExtensionBridge {
                     val deferred = inFlight.remove(index)
                         ?: continue
                     // Per-server Throwable becomes a NAMED
-                    // failed outcome (1.23.18), never a
+                    // failed outcome, never a
                     // silent hole; a cancel (429 same-host,
                     // deadline) is not a failure and its
                     // slot stays open/pending.
@@ -7096,7 +7067,6 @@ object ExtensionBridge {
                     ) {
                         stopLaunching = true
                         rateLimitedSeen = true
-                        // 429 (1.23.18 + gate P1-1):
                         // cancel SAME-HOST work still
                         // RUNNING at once. A sibling that
                         // already completed — a success
@@ -7446,7 +7416,7 @@ object ExtensionBridge {
                         startedAt[index] =
                             System.currentTimeMillis()
                         // One extraction per identity
-                        // (gate P1-5): join a hand pick
+                        // : join a hand pick
                         // already extracting this server;
                         // otherwise start + register so
                         // a pick/drain joins this one.
@@ -7649,7 +7619,7 @@ object ExtensionBridge {
         // a success for Quality-on-open, after a deadline
         // cut for the self-test's next-server walk. Never
         // extracted upfront, never silently dropped.
-        // Epoch-guarded (1.22.46 P1-E): an abandoned
+        // Epoch-guarded: an abandoned
         // child's late pending store must never
         // overwrite a newer resolve's pending set.
         if (live()) {
@@ -7657,10 +7627,10 @@ object ExtensionBridge {
             // tappable (failed set), untried stay
             // pending — union with any earlier store.
             // Deadline-deferred is pending, never
-            // failed (1.23.25) — even when it was tried
+            // failed — even when it was tried
             // and came back empty.
             // Timeout-only and stated-ERROR are
-            // not proven dead (1.23.33): pending
+            // not proven dead: pending
             // deferred-only (tap / manual Load all
             // re-asks; the automatic fill does not
             // hammer), never FAILED-sticky.
@@ -7688,7 +7658,7 @@ object ExtensionBridge {
             val failedTried = triedHosters.zip(outcomes)
                 .filter { (hoster, outcome) ->
                     // Only actual Play/Tap creator
-                    // origin parks FAILED (1.23.38).
+                    // origin parks FAILED.
                     StreamWalkPolicy.originManual(
                         outcome.origin
                     ) &&
@@ -7773,7 +7743,7 @@ object ExtensionBridge {
                 )
                 if (pendingNow != null) {
                     // Ready candidate; first frame
-                    // promotes to playing (1.23.29).
+                    // promotes to playing.
                     pendingNow.markReadyCandidate(playingHoster)
                     publishPendingServers(
                         droppedKey(source, episode)
@@ -7789,7 +7759,7 @@ object ExtensionBridge {
         }
 
         val videos = outcomes.flatMap { it.videos }
-        // Identity aligned with videos (1.23.18): the
+        // Identity aligned with videos: the
         // flatMap no longer drops which server (and
         // stated language) each video came from.
         val identities = outcomes.flatMap { outcome ->
@@ -7877,14 +7847,14 @@ object ExtensionBridge {
     }
 
     /** One hoster: fetch (or use carried) videos, resolve each
-     *  under a share of the hoster budget, drop what fails. */
+     * under a share of the hoster budget, drop what fails. */
     private suspend fun fetchHoster(
         source: AnimeCatalogueSource,
         hoster: eu.kanade.tachiyomi.animesource.model.Hoster,
         budgetMs: Long,
         // Auto-rendition expansion fetches the master again;
-        // it must NEVER sit on the play path (1.22.34)
-        // and never rides the details fill (1.23.30).
+        // it must NEVER sit on the play path
+        // and never rides the details fill.
         expandAuto: Boolean = false,
         // Manual road: 8s resolve share. Background/
         // self-test keep the short 5s share.
@@ -7900,7 +7870,7 @@ object ExtensionBridge {
         detailsOnly: Boolean = false
     ): HosterOutcome {
         val startedAt = System.currentTimeMillis()
-        // ONE candidate bound (1.23.25): extraction,
+        // ONE candidate bound: extraction,
         // every resolve share and post-processing all
         // draw from this budget alone — never from a
         // wider walk deadline.
@@ -7928,13 +7898,13 @@ object ExtensionBridge {
                     "This source gave no servers for this episode"
                 )
             }
-            // Cancellable extraction (1.22.44): the fetch
+            // Cancellable extraction: the fetch
             // runs as a child job; the budget timeout
             // cancels it, and cancellation propagates into
             // the source (a source on suspending/cancellable
             // calls actually
             // stops its socket/WebView). Honesty: a source
-            // still on a blocking execute() cannot be
+            // still on a blocking execute cannot be
             // interrupted by coroutine cancellation; that
             // thread may run on, its late result is
             // discarded, and the domain short-circuit stops
@@ -7945,7 +7915,7 @@ object ExtensionBridge {
             // generation-discarded. Extraction is
             // bounded BEFORE it starts to leave the
             // resolve reserve inside the candidate
-            // (1.23.27, both legs): a slow extractor
+            // : a slow extractor
             // cannot eat the whole candidate and leave
             // resolve ~1.5s to hard-fail in.
             abandonable(
@@ -7979,7 +7949,7 @@ object ExtensionBridge {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            // Extension-internal OkHttp crash (Gemini
+            // Extension-internal OkHttp crash (
             // Rank 1): extension built its own request
             // from a scheme-less/escaped hoster address
             // before host normalization could run. One
@@ -8002,7 +7972,7 @@ object ExtensionBridge {
             } else {
                 null
             }
-            // 1.23.32: half the shown servers can't
+            // : half the shown servers can't
             // run is core failure, not an honest-fail
             // list. One fresh retry for every
             // extraction failure except 429 (never
@@ -8013,7 +7983,7 @@ object ExtensionBridge {
             // apps. Repaired address when scheme
             // crash gave one, else original hoster
             // exactly as stated.
-            // No timeout retry (1.23.35); a real
+            // No timeout retry; a real
             // failure answer / repaired scheme retries
             // once, no delay.
             if (StreamWalkPolicy.isTimeoutFailure(t) ||
@@ -8095,7 +8065,7 @@ object ExtensionBridge {
             ?.takeIf { it.size == vids.size }
             ?: vids
         // Returned URLs normalized vs hoster/base
-        // (1.23.16, row 628): video, subtitle and audio
+        // : video, subtitle and audio
         // addresses alike; an unusable track address is
         // dropped, never invented, and an unusable video
         // address drops that video with its shape named.
@@ -8200,7 +8170,7 @@ object ExtensionBridge {
             ))
         }
         // Details-only = list like other apps
-        // (1.23.31): getVideoList already answered;
+        // : getVideoList already answered;
         // every stated Video is a quality row, NO
         // representative resolveVideo (that extra
         // resolve marked 8/9 AnimeX servers failed
@@ -8210,7 +8180,7 @@ object ExtensionBridge {
         // inside a master shows; placeholder links
         // stay pending variants for their tap.
         if (detailsOnly) {
-            // 1.23.32: initialized filter removed —
+            // : initialized filter removed —
             // AnimeX stated variants are uninitialized
             // placeholders-or-links; filtering them
             // left usable empty, expansion ran on
@@ -8228,7 +8198,7 @@ object ExtensionBridge {
             // separate stated qualities already are
             // rows, fetching each variant playlist
             // is fan-out for no new height.
-            // 1.23.32: NO stated-count gate. Zoro
+            // : NO stated-count gate. Zoro
             // states 1080+480, so the old <=1 gate
             // returned it untouched and never
             // checked whether the 1080 link is a
@@ -8255,7 +8225,7 @@ object ExtensionBridge {
                 hoster.hosterName,
                 // Verified in-stream audio stripped
                 // on the details road too (every
-                // road, 1.23.37): a stated master +
+                // road, ): a stated master +
                 // its own rendition must never reach
                 // Quality as a split merge. Bounded
                 // by this candidate's own deadline,
@@ -8277,7 +8247,7 @@ object ExtensionBridge {
                 deferredVariants = true,
                 identity = hosterIdentityOf(hoster),
                 // Every stated variant rides pending
-                // too (1.23.32): Quality shows its
+                // too: Quality shows its
                 // height and its tap resolves exactly
                 // it, even beside a usable stated link.
                 pendingVariants = orderedVids.filter {
@@ -8293,7 +8263,7 @@ object ExtensionBridge {
         val statusErrorFailures = mutableListOf<String>()
         val errors = mutableListOf<Throwable>()
         // Resolve preferred only, defer variants
-        // (1.23.16, row 635): play road resolves the
+        // : play road resolves the
         // preferred/representative per type+language
         // group; other variants arrive resolved through
         // the bounded Quality drain (hoster stays
@@ -8361,12 +8331,12 @@ object ExtensionBridge {
         val pendingVariants = mutableListOf<Video>()
         // Bounded draw past this candidate, spent
         // across every resolve of this hoster in
-        // total (1.23.27, policy cap).
+        // total.
         var resolveOverdrawUsedMs = 0L
         val passIndices = orderedVids.indices.filter {
             it in resolveNow
         } + orderedVids.indices.filter { it !in resolveNow }
-        // Deadline sweep (1.23.25): once the sweep is
+        // Deadline sweep: once the sweep is
         // due, every remaining link with a usable
         // stated address rides as stated; the rest is
         // deadlineDeferred — pending/tappable, never
@@ -8381,7 +8351,7 @@ object ExtensionBridge {
                 ) {
                     // Source stated this video is in
                     // error: it never rides and never
-                    // defers (1.23.25).
+                    // defers.
                     val err = IllegalStateException(
                         "Server ${hoster.hosterName} " +
                             "reported an error for " +
@@ -8423,7 +8393,7 @@ object ExtensionBridge {
         ) {
             val v = orderedVids[passIndex]
             if (v.status == Video.State.ERROR) {
-                // Video.status gate (1.23.25): a video
+                // Video.status gate: a video
                 // the source stated ERROR is never
                 // resolved and never rides as playable;
                 // siblings keep their try.
@@ -8460,7 +8430,7 @@ object ExtensionBridge {
                     // working server row.
                     val stated = normalizedVideo(v)
                     // Kept listed AND kept resolvable
-                    // (1.23.29): every deferred variant
+                    // : every deferred variant
                     // rides pendingVariants so its
                     // quality tap can resolve exactly
                     // it — stated address or not.
@@ -8504,7 +8474,7 @@ object ExtensionBridge {
                 // ready servers. An initialized
                 // PLACEHOLDER (no usable address)
                 // falls through and must resolve
-                // (1.23.37) — initialized never
+                // — initialized never
                 // strands a representative.
                 if (!StreamWalkPolicy
                         .isBlankPlaceholderUrl(v.videoUrl)
@@ -8522,7 +8492,7 @@ object ExtensionBridge {
                 }
                 continue
             }
-            // Resolve share (1.23.27): at most 8s
+            // Resolve share: at most 8s
             // per video manual (5s background), drawn
             // from candidate-remaining plus the
             // bounded overdraw still unused — a slow
@@ -8757,7 +8727,7 @@ object ExtensionBridge {
             )
             val originalUsable = originalNormalized != null
             val resolvedUsable = resolvedNormalized != null
-            // One decision door (1.23.27): a usable
+            // One decision door: a usable
             // original is never hard-failed away —
             // not on resolve throw, nothing-back,
             // unusable address, or resolved ERROR.
@@ -8821,7 +8791,7 @@ object ExtensionBridge {
                 }
             }
         }
-        // Every stated variant is listed (1.23.32):
+        // Every stated variant is listed:
         // a variant the resolve loop never reached
         // (sweep/deadline/representative-only) must
         // still show its height in Quality and
@@ -8830,7 +8800,7 @@ object ExtensionBridge {
             it.status != Video.State.ERROR
         }
         // Deadline-deferred suppresses the dropped
-        // row (1.23.25): not tried in time is not a
+        // row: not tried in time is not a
         // dead server. Errors stay for Diagnostics.
         val namedFailures = resolveFailures +
             if (out.isEmpty()) {
@@ -8873,7 +8843,7 @@ object ExtensionBridge {
             "resolve",
             serverLabel = hosterDisplayName(hoster)
         )
-        // Split post-processing (1.23.37): track
+        // Split post-processing: track
         // RECOVERY is speculative playlist
         // archaeology and stays deferred off the
         // Play hot path — it runs only on an
@@ -8892,7 +8862,7 @@ object ExtensionBridge {
         // never fetched.
         val deferRecovery = detailsOnly ||
             (!expandAuto && !resolveAllVariants)
-        // 1.23.32 ROOT FIX: expandAuto was never
+        // ROOT FIX: expandAuto was never
         // true at any caller, so master expansion
         // was dead code and Zoro showed only the
         // stated 1080/480, never the master's 720.
@@ -8903,7 +8873,7 @@ object ExtensionBridge {
         // playlist fetch only, no segments. A
         // variant playlist parses to no renditions
         // and rides unchanged.
-        // Expansion OFF the play road (1.23.35):
+        // Expansion OFF the play road:
         // details fill / panel / explicit roads only,
         // never before first frame.
         // Strip reserve (review): expansion and
@@ -8951,7 +8921,7 @@ object ExtensionBridge {
                 deadlineDeferred) && out.isNotEmpty(),
             identity = hosterIdentityOf(hoster),
             deadlineDeferred = deadlineDeferred,
-            // Full identity dedupe (1.23.38): URL+
+            // Full identity dedupe: URL+
             // title collapsed header/codec/audio
             // twins before addPendingVariants.
             pendingVariants = pendingVariants
@@ -8963,7 +8933,7 @@ object ExtensionBridge {
         )
     }
 
-    // Universal track recovery (1.22.37): app-level and
+    // Universal track recovery: app-level and
     // shape-based for every source/title (TrackRecovery).
     // A video missing an audio or subtitle leg (embedded-
     // only included; hard-sub rows only ever gain audio)
@@ -8981,14 +8951,14 @@ object ExtensionBridge {
         ConcurrentHashMap<String, TrackRecovery.Recovered>()
 
     /** Negative recovery cache (10 min): an embedded-only
-     *  source must not pay the recovery tax every episode
-     *  (protected fast playback). */
+     * source must not pay the recovery tax every episode
+     * (protected fast playback). */
     private val recoveryNegativeCache =
         ConcurrentHashMap<String, Long>()
 
     /** Recovery result words per link shape, drained into
-     *  Diagnostics by the player's link-list record. No
-     *  signed URLs or secrets: host + redacted path shape. */
+     * Diagnostics by the player's link-list record. No
+     * signed URLs or secrets: host + redacted path shape. */
     val trackRecoveryNotes =
         java.util.Collections.synchronizedList(mutableListOf<String>())
 
@@ -9000,45 +8970,44 @@ object ExtensionBridge {
         }
 
     /** Shared playlist cache (Patch B): full playlist
-     *  identity -> (fetched-at, text). Track recovery,
-     *  the audio strip and auto-rendition expansion all
-     *  read the same master — one fetch serves all
-     *  three, never a duplicate master fetch inside
-     *  (or near) one post-processing window. Short
-     *  life (2 min): signed variant URIs inside a
-     *  master rotate, so this dedupes nearby resolves,
-     *  it is not a long-lived copy. Only successful
-     *  fetches cache; a failure may retry on the next
-     *  road.
-     *
-     *  Identity is the FULL url (query included) plus
-     *  the exact request headers (fresh-review P1):
-     *  the old host+path key served one query's /
-     *  one Referer's playlist to a different query /
-     *  Referer on the same path — a different signed
-     *  playlist, or another language's master. The
-     *  playlist-derived caches below (verified
-     *  in-stream audio, recovered master tracks, the
-     *  recovery negative cache) key by the same
-     *  identity, so the flaw cannot re-enter through
-     *  them. */
+     * identity -> (fetched-at, text). Track recovery,
+     * the audio strip and auto-rendition expansion all
+     * read the same master — one fetch serves all
+     * three, never a duplicate master fetch inside
+     * (or near) one post-processing window. Short
+     * life (2 min): signed variant URIs inside a
+     * master rotate, so this dedupes nearby resolves,
+     * it is not a long-lived copy. Only successful
+     * fetches cache; a failure may retry on the next
+     * road.
+     * Identity is the FULL url (query included) plus
+     * the exact request headers (fresh-review P1):
+     * the old host+path key served one query's /
+     * one Referer's playlist to a different query /
+     * Referer on the same path — a different signed
+     * playlist, or another language's master. The
+     * playlist-derived caches below (verified
+     * in-stream audio, recovered master tracks, the
+     * recovery negative cache) key by the same
+     * identity, so the flaw cannot re-enter through
+     * them. */
     private val playlistTextCache =
         ConcurrentHashMap<String, Pair<Long, String>>()
 
     /** UA a playlist fetch sends when the video states
-     *  none — one value for the fetch and its cache
-     *  identity, so the two can never drift. */
+     * none — one value for the fetch and its cache
+     * identity, so the two can never drift. */
     private const val PLAYLIST_DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 10; K) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Chrome/135.0.0.0 Mobile Safari/537.36"
 
     /** The header identity a playlist fetch for [video]
-     *  actually sends: the video's own headers EXACTLY
-     *  as stated; the default User-Agent is added only
-     *  when the video states no headers at all — a
-     *  stated set without a UA is never completed with
-     *  ours (headers exact). */
+     * actually sends: the video's own headers EXACTLY
+     * as stated; the default User-Agent is added only
+     * when the video states no headers at all — a
+     * stated set without a UA is never completed with
+     * ours (headers exact). */
     private fun playlistHeaderIdentity(
         video: Video
     ): List<Pair<String, String>> {
@@ -9058,11 +9027,11 @@ object ExtensionBridge {
     )
 
     /** One playlist fetch as data: the text (null on
-     *  any failure) and the HTTP status when the
-     *  server answered one. The status matters: a 429
-     *  met here must stop launching and never earn
-     *  Unlock — swallowing it as a plain null let the
-     *  drain keep asking behind a rate limit. */
+     * any failure) and the HTTP status when the
+     * server answered one. The status matters: a 429
+     * met here must stop launching and never earn
+     * Unlock — swallowing it as a plain null let the
+     * drain keep asking behind a rate limit. */
     private data class PlaylistFetch(
         val text: String?,
         val httpStatus: Int? = null
@@ -9081,7 +9050,7 @@ object ExtensionBridge {
         video: Video,
         timeoutMs: Long
     ): PlaylistFetch {
-        // Signed guard (1.23.37): a signed playlist
+        // Signed guard: a signed playlist
         // is NEVER fetched by expansion / recovery /
         // strip — probing it can burn a single-use
         // link before the viewer's tap prepares it
@@ -9158,11 +9127,11 @@ object ExtensionBridge {
     }
 
     /** Verified in-stream audio cache: handed master
-     *  full identity (url+headers, P1) -> (checked-at,
-     *  rendition host+paths).
-     *  Only a successful fetch is cached (10 min); a
-     *  failed check keeps the separate track and may
-     *  retry next load. */
+     * full identity (url+headers, P1) -> (checked-at,
+     * rendition host+paths).
+     * Only a successful fetch is cached (10 min); a
+     * failed check keeps the separate track and may
+     * retry next load. */
     private val inStreamAudioCache =
         ConcurrentHashMap<String, Pair<Long, Set<String>>>()
 
@@ -9171,18 +9140,17 @@ object ExtensionBridge {
      * EXT-X-MEDIA renditions of the handed-over master
      * itself (AniHub/KickAssAnime master-only shape):
      * they already play in-stream and the player's
-     * embedded-track selection owns them, so prepare()
+     * embedded-track selection owns them, so prepare
      * must never merge master + own rendition. The
      * check is a bounded fetch of the handed URL
      * (<=3 distinct masters per hoster, one shared
      * 3.5 s budget, cached) and an exact rendition
      * host+path match — never a directory guess
-     * (reviewer P0, 1.22.40: same-directory killed a
+     * (: same-directory killed a
      * genuine separate dub; another directory bypassed
      * it). Unverified (fetch failed, variant handed
      * over, rendition not listed) keeps the track:
      * separate dub merges exactly as before.
-     */
     private fun stripVerifiedInStreamAudio(
         videos: List<Video>,
         deadlineMs: Long = Long.MAX_VALUE
@@ -9298,7 +9266,7 @@ object ExtensionBridge {
         val needy = videos.filter { v ->
             val path = v.videoUrl.trim().toHttpUrlOrNull()
                 ?.encodedPath?.lowercase().orEmpty()
-            // Universal (1.22.38): extension-less and
+            // Universal: extension-less and
             // query-typed stream URLs count too — only
             // plain media files are exempt. Gating on
             // .m3u8 meant some sources never recovered
@@ -9413,14 +9381,14 @@ object ExtensionBridge {
                     ) {
                         // The handed URL IS the master
                         // (AniHub/KickAssAnime master-only
-                        // shape, 1.22.34): its EXT-X-MEDIA
+                        // shape, ): its EXT-X-MEDIA
                         // renditions already play in-stream.
                         // Donating them back as separate
-                        // audio/subtitle files made prepare()
+                        // audio/subtitle files made prepare
                         // merge master + its own rendition
                         // playlist — the split-merge that
                         // broke AniHub ("link format wasn't
-                        // recognised", 1.22.39). Recovery is
+                        // recognised", ). Recovery is
                         // only for a DERIVED master whose
                         // renditions the extension dropped.
                         note = "master as handed over — " +
@@ -9483,7 +9451,7 @@ object ExtensionBridge {
                         recovered: List<eu.kanade.tachiyomi
                             .animesource.model.Track>
                     ) = (stated + recovered).distinctBy {
-                        // Normalized dedupe (1.23.37):
+                        // Normalized dedupe:
                         // one rendition stated relative
                         // / host-cased / default-port
                         // and recovered absolute is ONE
@@ -9523,7 +9491,6 @@ object ExtensionBridge {
      * pin only stops ABR drifting off the chosen
      * height. [bandwidth] is the master's declared
      * rate for that height (0 = unstated/Auto).
-     */
     data class MasterPin(
         val masterUrl: String,
         val height: Int?,
@@ -9533,10 +9500,10 @@ object ExtensionBridge {
     }
 
     /** Expansion result: the rows (expanded where a
-     *  master declared real heights, the stated row
-     *  untouched everywhere else) and whether a 429
-     *  stopped the pass — the caller stops launching,
-     *  never retries, never offers Unlock for it. */
+     * master declared real heights, the stated row
+     * untouched everywhere else) and whether a 429
+     * stopped the pass — the caller stops launching,
+     * never retries, never offers Unlock for it. */
     data class ExpansionOutcome(
         val videos: List<Video>,
         val rateLimited: Boolean = false
@@ -9600,10 +9567,10 @@ object ExtensionBridge {
     }
 
     /** The master+pin choice this row is, or null when
-     *  it is a plain stated row (separate-Video quality
-     *  or an unexpanded master). The player pins
-     *  [MasterPin.height] on the master stream; Auto
-     *  (height null) clears any pin. */
+     * it is a plain stated row (separate-Video quality
+     * or an unexpanded master). The player pins
+     * [MasterPin.height] on the master stream; Auto
+     * (height null) clears any pin. */
     fun masterPinFor(video: Video): MasterPin? {
         val now = System.currentTimeMillis()
         synchronized(masterPinByInstance) {
@@ -9658,7 +9625,6 @@ object ExtensionBridge {
      * ([masterPinFor]); no bare variant URL is ever
      * handed out, so separate audio/subtitle
      * renditions stay in-stream.
-     */
     fun expandKnownMasters(
         hosterName: String,
         videos: List<Video>,
@@ -9676,7 +9642,7 @@ object ExtensionBridge {
             )
         )
         // Verified in-stream audio stripped on
-        // this road too (every road, 1.23.37),
+        // this road too (every road, ),
         // inside the same budget; the playlist
         // cache is shared with expansion and a
         // signed master is never fetched.
@@ -9701,12 +9667,11 @@ object ExtensionBridge {
      * by shape, not label: separate-Video qualities
      * that are variant playlists parse to no heights
      * and pass through exactly as stated.
-     */
     /** Expand highest playlist-like link, falling
-     *  back through stated qualities (gate: highest
-     *  stated may be a plain file while a lower
-     *  stated link is the master). Serial, bounded
-     *  by deadline, 429 stops. Merge rest back. */
+     * back through stated qualities (gate: highest
+     * stated may be a plain file while a lower
+     * stated link is the master). Serial, bounded
+     * by deadline, 429 stops. Merge rest back. */
     private fun expandHighestPlaylist(
         hosterName: String,
         videos: List<Video>,
@@ -9714,7 +9679,7 @@ object ExtensionBridge {
     ): ExpansionOutcome {
         if (videos.isEmpty()) return ExpansionOutcome(videos)
         // Every playlist-like candidate expands
-        // serially (1.23.35): highest-only left a
+        // serially: highest-only left a
         // second master (JP/EN) unexpanded forever.
         // Known-dead/429 stops launching; union of
         // all expanded + untouched rest.
@@ -9851,7 +9816,6 @@ object ExtensionBridge {
         // heights ("420"), dimensions ("1280x720")
         // and bitrate words clean too — a bare 420
         // left in the base named every expanded row
-        // "… 420 1080p" (1.23.37 review).
         val cleanTitle = video.videoTitle.trim()
             .replace(
                 Regex(
@@ -9970,12 +9934,12 @@ object ExtensionBridge {
             ?.takeIf { it > 0 }
             ?: statedHeightFromTitle(video.videoTitle)
         // Represented means height AND stated
-        // bitrate (1.23.38): a stated 720 at its
+        // bitrate: a stated 720 at its
         // own bitrate beside a pinned 720 at
         // another is a different choice — keep
         // both, never replace the stated row.
         // Always keep the stated original beside
-        // expanded rows (1.23.38): represented
+        // expanded rows: represented
         // height/bitrate is not identity — codec,
         // audio group and stated facts may differ.
         // Exact-identity dedupe downstream is the

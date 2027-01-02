@@ -3,7 +3,6 @@ package com.xanyme.app.ui.screens
 import com.xanyme.app.data.StreamEngine
 import kotlin.math.roundToInt
 
-// ============================================================
 // Pure logic for the player settings sheet: flat
 // YouTube-style seven rows (Quality & Servers,
 // Source, Subtitles, Audio, Playback speed,
@@ -14,13 +13,12 @@ import kotlin.math.roundToInt
 // Quality reports "server", Audio/Subs/Speed keep
 // their doors, the list and other groups "player".
 // No Compose here — unit-testable off-device.
-// ============================================================
 
 /** The flat seven settings rows, list order.
- *  Source sits directly under Quality & Servers
- *  (1.23.29: it was gone from the gear) and shows
- *  the current source name; tapping it opens the
- *  in-player source switcher, not a group page. */
+ * Source sits directly under Quality & Servers
+ * and shows
+ * the current source name; tapping it opens the
+ * in-player source switcher, not a group page. */
 internal val PLAYER_SETTINGS_GROUPS = listOf(
     "quality" to "Quality & Servers",
     "source" to "Source",
@@ -35,7 +33,6 @@ internal val PLAYER_SETTINGS_GROUPS = listOf(
  * Which group a quick door jumps straight into; the
  * gear (null / "player" / unknown) opens the list
  * itself, so it maps to no group.
- */
 internal fun playerSettingsGroupForDoor(
     door: String?
 ): String? = when (door) {
@@ -57,7 +54,6 @@ internal fun playerSettingsGroupForDoor(
  * group on screen (null = the list). Quality MUST
  * report "server": that string drives the screen's
  * server checking/drain while the group is open.
- */
 internal fun playerSheetDoorForGroup(
     group: String?
 ): String = when (group) {
@@ -72,7 +68,6 @@ internal fun playerSheetDoorForGroup(
  * What Back does in the sheet: a group opened from
  * the list returns to the list; a quick-door group
  * (and the list itself) closes the sheet.
- */
 internal fun playerSettingsBackReturnsToList(
     group: String?,
     openedViaList: Boolean
@@ -82,7 +77,6 @@ internal fun playerSettingsBackReturnsToList(
  * Section blocks each group renders, each existing
  * block in exactly one group. The list (null group)
  * renders none of them — it renders the group rows.
- */
 internal fun playerSettingsSectionsForGroup(
     group: String?
 ): List<String> = when (group) {
@@ -103,7 +97,6 @@ internal fun playerSettingsSectionsForGroup(
  * one 0-200% volume percent a tap applies through
  * the same onVolumePercent truth as the slider.
  * 133/167% are +198/+402 mB, i.e. +2/+4 dB rounded.
- */
 internal val VOLUME_BOOST_CHOICES = listOf(
     "Off" to 100,
     "+2 dB" to 133,
@@ -112,7 +105,7 @@ internal val VOLUME_BOOST_CHOICES = listOf(
 )
 
 /** Boost value shown on the row: "Off" or "+N dB"
- *  (rounded, so the 133% pill reads +2 dB). */
+ * (rounded, so the 133% pill reads +2 dB). */
 internal fun volumeBoostValueLabel(boostMb: Int): String =
     if (boostMb <= 0) {
         "Off"
@@ -121,8 +114,8 @@ internal fun volumeBoostValueLabel(boostMb: Int): String =
     }
 
 /** Which boost pill reads selected: Off whenever
- *  no boost is applied (any volume up to 100%),
- *  otherwise the pill whose percent is current. */
+ * no boost is applied (any volume up to 100%),
+ * otherwise the pill whose percent is current. */
 internal fun volumeBoostPillSelected(
     choicePercent: Int,
     percent: Int,
@@ -138,7 +131,6 @@ internal fun volumeBoostPillSelected(
  * Sub, Hard sub and Soft sub stay distinct words
  * (never collapsed into one "Sub"), an unstated
  * type says so. Uppercase ready for the header row.
- */
 internal fun qualitySectionHeaderLabel(
     section: String
 ): String = section
@@ -155,11 +147,11 @@ internal fun qualitySectionHeaderLabel(
     .uppercase()
 
 /** Lazy keys for server rows: the slotId IS the
- *  identity, never a list position — a position key
- *  recycles one server's row state onto another
- *  when arrivals shift the list (ghost overlap).
- *  Slotless legacy rows fall back to their stable
- *  name identity, still position-free. */
+ * identity, never a list position — a position key
+ * recycles one server's row state onto another
+ * when arrivals shift the list (ghost overlap).
+ * Slotless legacy rows fall back to their stable
+ * name identity, still position-free. */
 internal fun serverSlotRowKey(slotId: String): String =
     "server:slot:" + slotId.trim()
 
@@ -177,7 +169,7 @@ internal fun serverDroppedRowKey(
     name: String = ""
 ): String = if (slotId.isNotBlank()) {
     // Same fixed-slot key as pending/ready
-    // (1.23.30): one server keeps one row identity
+    // : one server keeps one row identity
     // as its state fills in — no rekey, no ghost.
     serverSlotRowKey(slotId)
 } else {
@@ -185,11 +177,11 @@ internal fun serverDroppedRowKey(
 }
 
 /** Extension position of one server slot
- *  (1.23.30): the index the extension listed it
- *  at, parsed from its slot identity
- *  ("slot:idx:N|fp:…", possibly inside a composite
- *  block identity) or carried as data on the
- *  pending row. -1 = not stated. Pure. */
+ * : the index the extension listed it
+ * at, parsed from its slot identity
+ * ("slot:idx:N|fp:…", possibly inside a composite
+ * block identity) or carried as data on the
+ * pending row. -1 = not stated. Pure. */
 internal fun serverExtensionIndex(
     slotId: String,
     hosterIndex: Int = -1
@@ -201,11 +193,11 @@ internal fun serverExtensionIndex(
 }
 
 /** One fixed server slot in the Quality list
- *  (1.23.30, behaviour copied from how other
- *  players present servers, own code): every
- *  listed server owns one slot from the start,
- *  its details fill in place, qualities group
- *  inside it. [key] never changes with state. */
+ * (behaviour copied from how other
+ * players present servers, own code): every
+ * listed server owns one slot from the start,
+ * its details fill in place, qualities group
+ * inside it. [key] never changes with state. */
 internal sealed interface ServerListSlot {
     val key: String
     val extensionIndex: Int
@@ -245,15 +237,15 @@ internal sealed interface ServerListSlot {
 }
 
 /** Fixed-slot server order (1.23.30): stable
- *  extension order for every server that has not
- *  failed, failed servers settled at the end in
- *  extension order. Applied to the frozen panel
- *  snapshot only (entry / scroll-idle refresh),
- *  never as a live re-sort while details stream
- *  in or the viewer scrolls — a slot fills in
- *  place, it does not jump. Slots with no stated
- *  extension index keep their arrival order after
- *  the indexed ones. Pure. */
+ * extension order for every server that has not
+ * failed, failed servers settled at the end in
+ * extension order. Applied to the frozen panel
+ * snapshot only (entry / scroll-idle refresh),
+ * never as a live re-sort while details stream
+ * in or the viewer scrolls — a slot fills in
+ * place, it does not jump. Slots with no stated
+ * extension index keep their arrival order after
+ * the indexed ones. Pure. */
 internal fun orderServerSlots(
     slots: List<ServerListSlot>
 ): List<ServerListSlot> = slots.sortedWith(
@@ -269,13 +261,13 @@ internal fun orderServerSlots(
 )
 
 /** Plain reason for a server/quality tap that did
- *  not play (1.23.30 gate: every listed server tap
- *  plays or says why — never a silent revert).
- *  The named causes stay distinct: rate-limit
- *  wait, server-blocked, our link handling,
- *  timeout. A real plain reason from the bridge
- *  is kept as-is; technical text never reaches
- *  the viewer. Pure. */
+ * not play (gate: every listed server tap
+ * plays or says why — never a silent revert).
+ * The named causes stay distinct: rate-limit
+ * wait, server-blocked, our link handling,
+ * timeout. A real plain reason from the bridge
+ * is kept as-is; technical text never reaches
+ * the viewer. Pure. */
 internal fun plainTapFailureReason(
     reason: String?,
     httpStatus: Int? = null
@@ -341,9 +333,9 @@ internal fun plainTapFailureReason(
 }
 
 /** In-panel outcome for a tap that did not play:
- *  the server/quality named with its plain
- *  reason, never blank, never a silent revert
- *  to the previous row. Pure. */
+ * the server/quality named with its plain
+ * reason, never blank, never a silent revert
+ * to the previous row. Pure. */
 internal fun tapFailureOutcome(
     label: String,
     reason: String?,
@@ -362,7 +354,6 @@ internal fun tapFailureOutcome(
  * never dressed up as the server not answering; a
  * server we never asked says so ("We didn't try yet").
  * The row itself always offers Retry.
- */
 internal fun plainServerFailureReason(reason: String?): String {
     val r = reason?.trim().orEmpty()
     if (r.isBlank()) return "Server didn't answer"
@@ -415,8 +406,8 @@ internal fun plainServerFailureReason(reason: String?): String {
 }
 
 /** Type pill, distinct words: "Sub" is its own type,
- *  never folded into Soft sub; no pill when the type
- *  truly is not stated. */
+ * never folded into Soft sub; no pill when the type
+ * truly is not stated. */
 internal fun subDubPill(group: String): String? =
     when (qualityTypeSectionOf(group)) {
         "sub" -> "Sub"
@@ -431,7 +422,6 @@ internal fun subDubPill(group: String): String? =
  * sub, Dub, Hard sub, Not stated — every server shows
  * in its own type group, pending/failed/working alike.
  * "" is the Not stated section.
- */
 internal val QUALITY_TYPE_SECTIONS =
     listOf("sub", "soft", "dub", "hard", "multi", "")
 
@@ -453,7 +443,6 @@ internal fun qualityTypeSectionLabel(section: String): String =
  * distinct Sub section, never Soft and never Not
  * stated. [fallback] (a pending row's raw name) is
  * read only when [typeOrGroup] states nothing.
- */
 internal fun qualityTypeSectionOf(
     typeOrGroup: String,
     fallback: String = ""
@@ -505,9 +494,9 @@ internal fun qualityTypeSectionOf(
 }
 
 /** Stable identity of one pending row for union/busy:
- *  its slotId exactly; a blank slot (older rows) falls
- *  back to name + raw hoster + index so two same-named
- *  rows still never merge. */
+ * its slotId exactly; a blank slot (older rows) falls
+ * back to name + raw hoster + index so two same-named
+ * rows still never merge. */
 internal fun pendingRowIdentity(
     row: com.xanyme.app.data.ExtensionBridge.PendingServerRow
 ): String = row.slotId.takeIf { it.isNotBlank() }
@@ -524,7 +513,6 @@ internal fun pendingRowIdentity(
  * the truth instead of a ghost. A different key
  * (source/episode moved) replaces the list whole:
  * stale rows from the old key never ride along.
- */
 internal fun unionPendingServerRows(
     existing: List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
     fresh: List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
@@ -558,7 +546,6 @@ internal fun unionPendingServerRows(
  * failed row named exactly [droppedName], which the
  * bridge's name peek can still find in its failed
  * queue. Pure, for the contract tests.
- */
 internal fun resolveDroppedRetryRow(
     droppedName: String,
     droppedSlotId: String,
@@ -619,7 +606,6 @@ internal fun resolveDroppedRetryRow(
  * volumeLevel/onVolume + boostMb/onBoost state; a
  * legacy boost above +6 dB reads as 200% and the first
  * slider/stepper touch normalises it onto this ladder.
- */
 internal fun volumePercent(
     volumeLevel: Float,
     boostMb: Int
@@ -641,9 +627,9 @@ internal fun boostMbForPercent(percent: Int): Int =
     (percent.coerceIn(100, 200) - 100) * 6
 
 /** Source-default subtitle row label, ticked first:
- *  "Auto · English (source default)". The language is
- *  named only when it is honestly known (Auto playing
- *  it); otherwise no language is promised. */
+ * "Auto · English (source default)". The language is
+ * named only when it is honestly known (Auto playing
+ * it); otherwise no language is promised. */
 internal fun autoSubtitleLabel(language: String?): String {
     val lang = language?.trim().orEmpty()
     return if (lang.isBlank()) {
@@ -654,15 +640,15 @@ internal fun autoSubtitleLabel(language: String?): String {
 }
 
 /** Server-level identity inside a row's stableKey:
- *  the stableKey is per-height
- *  (type|hoster|resolution|language|host|bw:N|pin:N),
- *  so drop the resolution, bandwidth and pin
- *  segments — what remains names the server (host
- *  included), and same-name/type/language twins on
- *  different hosts stay different servers. One
- *  server's 1080p/720p/bandwidth rows share this
- *  identity and never split into two blocks.
- *  Blank stays blank. */
+ * the stableKey is per-height
+ * (type|hoster|resolution|language|host|bw:N|pin:N),
+ * so drop the resolution, bandwidth and pin
+ * segments — what remains names the server (host
+ * included), and same-name/type/language twins on
+ * different hosts stay different servers. One
+ * server's 1080p/720p/bandwidth rows share this
+ * identity and never split into two blocks.
+ * Blank stays blank. */
 internal fun stableServerIdentity(stableKey: String): String {
     // Real shape (qualityRowStableKey):
     // type|hoster|resolution|language|host|bw:N|pin:N
@@ -689,8 +675,8 @@ internal fun stableServerIdentity(stableKey: String): String {
 }
 
 /** One server choice in the merged Server tab: a
- *  section header above it, the server named once,
- *  its quality rows inside it. */
+ * section header above it, the server named once,
+ * its quality rows inside it. */
 internal data class ServerTabBlock(
     val key: String,
     // Full identity of this ready server (base +
@@ -723,7 +709,6 @@ internal data class ServerTabBlock(
  * base instead of splitting one server in two.
  * Rows no entry carries append at the end, grouped
  * the same way.
- */
 internal fun buildServerTabBlocks(
     entries: List<StreamEngine.QualityEntry>,
     rows: List<StreamEngine.QualityPanelRow>
@@ -847,11 +832,11 @@ internal data class ServerLinkQuality(
     val linkIndex: Int,
     val isCurrent: Boolean,
     val detail: String? = null,
-    // Expanded master's Auto row (1.23.22): plans
+    // Expanded master's Auto row: plans
     // as the Auto row itself, never as a
     // height-less link row beside a synthetic Auto.
     val isMasterAuto: Boolean = false,
-    // Link identity for plan dedupe (1.23.37):
+    // Link identity for plan dedupe:
     // slot, stated title, type and audio/subtitle
     // language — two links differing in any of
     // these are distinct qualities, never merged
@@ -863,15 +848,15 @@ internal data class ServerLinkQuality(
     val type: String = "",
     val audioLanguage: String = "",
     val subtitleLanguage: String = "",
-    // Full identity string (1.23.38): URL/headers/
+    // Full identity string: URL/headers/
     // codec/track signature from the caller.
     val identity: String = ""
 )
 
 /** A master-variant quality of the playing stream,
- *  or (slotId stated, 1.23.30) a stated variant of
- *  a details-filled server that resolves only on
- *  its quality tap. */
+ * or (slotId stated, ) a stated variant of
+ * a details-filled server that resolves only on
+ * its quality tap. */
 internal data class ServerVariantQuality(
     val height: Int,
     val selected: Boolean,
@@ -879,12 +864,12 @@ internal data class ServerVariantQuality(
     val detail: String? = null,
     val slotId: String = "",
     val title: String = "",
-    // Bandwidth-only stated variant (gate P2): no
+    // Bandwidth-only stated variant: no
     // height stated, bitrate is its identity —
     // shown and selectable by bitrate, never
     // dropped for lacking a height.
     val bitrate: Int = 0,
-    // Variant identity for plan dedupe (1.23.37),
+    // Variant identity for plan dedupe,
     // as on ServerLinkQuality. Defaulted.
     // Stated-ness is its own fact: a manifest
     // variant may carry the playing slot as
@@ -913,13 +898,13 @@ internal data class PlannedServerQuality(
     val selected: Boolean,
     val playing: Boolean,
     val detail: String? = null,
-    // Stated-variant identity (1.23.30): the tap
+    // Stated-variant identity: the tap
     // resolves exactly this slot's variant.
     val slotId: String = "",
     val title: String = "",
-    // Bandwidth-only row identity (gate P2).
+    // Bandwidth-only row identity.
     val bitrate: Int = 0,
-    // Carried identity (1.23.37): type and
+    // Carried identity: type and
     // audio/subtitle language as stated, so the
     // row's identity survives planning whole.
     val type: String = "",
@@ -929,11 +914,11 @@ internal data class PlannedServerQuality(
 )
 
 /** TV focus claimant on the qualities page: the
- *  selected/playing quality row, else the FIRST
- *  real quality row — never a phantom key from
- *  another page ("quality:now" does not exist
- *  here, so a non-playing server's qualities
- *  claimed nothing and TV focus was lost). */
+ * selected/playing quality row, else the FIRST
+ * real quality row — never a phantom key from
+ * another page ("quality:now" does not exist
+ * here, so a non-playing server's qualities
+ * claimed nothing and TV focus was lost). */
 internal fun serverQualitiesClaimant(
     blockKey: String,
     planned: List<PlannedServerQuality>
@@ -946,9 +931,9 @@ internal fun serverQualitiesClaimant(
 }
 
 /** A scroll-deferred snapshot tick is consumed
- *  only when it actually lands (scroll idle) or
- *  it is the entry fill; consuming it while
- *  scrolling lost the final fill for good. */
+ * only when it actually lands (scroll idle) or
+ * it is the entry fill; consuming it while
+ * scrolling lost the final fill for good. */
 internal fun snapshotTickConsumed(
     panelScrollIdle: Boolean,
     entryPending: Boolean
@@ -975,7 +960,6 @@ internal fun snapshotTickConsumed(
  * Factless rows show by stated title, else
  * "Default" — never dropped, never "Not stated".
  * Exactly one Playing marker survives.
- */
 internal fun planServerQualities(
     links: List<ServerLinkQuality>,
     variants: List<ServerVariantQuality>
@@ -983,7 +967,7 @@ internal fun planServerQualities(
     val masterAuto = links.firstOrNull { it.isMasterAuto }
     // Auto is a real adaptive master only: stated
     // variants of a details-filled server (slotId
-    // stated) never invent an Auto row (1.23.30).
+    // stated) never invent an Auto row.
     fun ServerVariantQuality.isStated(): Boolean =
         stated ?: slotId.isNotBlank()
     val variantHeights = variants
@@ -1033,7 +1017,7 @@ internal fun planServerQualities(
         // Factless variant (no height, no bitrate):
         // shown by its stated title, else plain
         // "Default" — a stated quality is never
-        // dropped for lacking facts (1.23.37).
+        // dropped for lacking facts.
         val bandwidthOnly = variant.height <= 0
         val label = when {
             bandwidthOnly && variant.bitrate > 0 ->
@@ -1112,7 +1096,7 @@ internal fun planServerQualities(
             identity = link.identity
         )
     }
-    // Identity dedupe (1.23.37): only exact
+    // Identity dedupe: only exact
     // identity duplicates merge. Action class
     // keeps a stated variant distinct from the
     // playable link/manifest height beside it;
@@ -1126,7 +1110,7 @@ internal fun planServerQualities(
             listOf(
                 // Stated link, manifest variant and
                 // stated variant are distinct choices
-                // (1.23.38) — never merged by height.
+                // — never merged by height.
                 row.action.name,
                 row.identity.trim().lowercase(),
                 row.slotId.trim().lowercase(),
@@ -1161,7 +1145,7 @@ internal fun planServerQualities(
             )
         }
         // Heights descending, then bandwidth rows
-        // by bitrate descending (gate P2), factless
+        // by bitrate descending, factless
         // title/Default rows last in stated order
         // (stable sort).
         .sortedWith(
@@ -1178,7 +1162,7 @@ internal fun planServerQualities(
                     }
                 }
         )
-    // Single Auto (1.23.37): a stated master link
+    // Single Auto: a stated master link
     // is Auto beside one height or factless rows
     // too, not only beside 2+ heights — hiding it
     // hid the adaptive choice itself. It plays
@@ -1224,9 +1208,9 @@ internal fun planServerQualities(
     )
 }
 
-// ---- 1.23.25 AniZen road, own code ----
+// ---- AniZen road, own code ----
 // Typed state replaces label guessing at the seams
-// that failed owner proof: audio intent, server
+// that failed check: audio intent, server
 // slots, master expansion and failure verdicts.
 
 /** Newest explicit audio choice wins over memory. */
@@ -1268,7 +1252,7 @@ internal fun audioIntentForServerPick(
 }
 
 /** Explicit Dub must never be overridden by an old
- *  remembered "original audio" from a Sub pick. */
+ * remembered "original audio" from a Sub pick. */
 internal fun rememberedOriginalApplies(
     intent: AudioIntent,
     rememberedOriginal: Boolean,
@@ -1305,9 +1289,9 @@ internal data class ServerSlot(
 }
 
 /** Frozen order, in-place state: a READY update for
- *  an existing slot keeps its place; new slots append.
- *  This is the AniZen fixed-slot behaviour without
- *  parallel loading. */
+ * an existing slot keeps its place; new slots append.
+ * This is the AniZen fixed-slot behaviour without
+ * parallel loading. */
 internal fun mergeServerSlots(
     existing: List<ServerSlot>,
     incoming: List<ServerSlot>
@@ -1341,7 +1325,7 @@ internal fun masterExpandIsDone(
 }
 
 /** Heights Media3 already knows, zero network.
- *  Width inference only for standard 16:9 widths. */
+ * Width inference only for standard 16:9 widths. */
 internal fun manifestHeights(
     trackHeights: List<Int>,
     trackWidths: List<Int>,
@@ -1365,7 +1349,7 @@ internal fun manifestHeights(
 }
 
 /** Typed verdict words only; no substring re-derive
- *  in the panel. Unknown stays plain and honest. */
+ * in the panel. Unknown stays plain and honest. */
 internal fun plainTypedServerFailure(
     verdictShortReason: String?,
     neverAsked: Boolean = false,
@@ -1384,7 +1368,6 @@ internal fun plainTypedServerFailure(
  * source-stated status only as secondary detail. A
  * bare status ("Error") must never hide why the
  * server actually failed. Pure.
- */
 internal fun failedServerRowDetail(
     verdictShortReason: String?,
     statusText: String,
@@ -1404,15 +1387,15 @@ internal fun failedServerRowDetail(
     }
 }
 
-// ---- 1.23.27 YouTube-style Quality flow ----
+// ---- YouTube-style Quality flow ----
 // First choice is the type (Dub/Sub/Soft/Hard, split
 // by language only where a type really splits), then
 // one-line servers in that choice only, tap expands
 // deduped qualities. Pure logic, unit-tested.
 
 /** Short stated-once detail: split on the middot,
- *  drop repeats (each height/bitrate/language
- *  stated once), cap the parts. */
+ * drop repeats (each height/bitrate/language
+ * stated once), cap the parts. */
 internal fun dedupeDetailParts(
     vararg details: String
 ): String? {
@@ -1433,13 +1416,13 @@ internal fun dedupeDetailParts(
 }
 
 /** Exactly one Playing marker: the selected row if
- *  any, else the first playing row; every other row
- *  loses the marker (Auto playing + its height row
- *  playing was two markers for one stream). */
+ * any, else the first playing row; every other row
+ * loses the marker (Auto playing + its height row
+ * playing was two markers for one stream). */
 internal fun onePlayingMarker(
     rows: List<PlannedServerQuality>
 ): List<PlannedServerQuality> {
-    // ONE tick owner (1.23.29): the playing winner
+    // ONE tick user: the playing winner
     // (else the selected row) keeps the only tick;
     // every non-winner loses BOTH selected and
     // playing, so selected||playing can never draw
@@ -1457,9 +1440,9 @@ internal fun onePlayingMarker(
     }
 }
 
-/** One tick owner for a flat option list: index of
- *  the only row that may tick, or -1. Playing wins
- *  over selected; first winner only. Pure. */
+/** One tick user for a flat option list: index of
+ * the only row that may tick, or -1. Playing wins
+ * over selected; first winner only. Pure. */
 internal fun oneTickIndex(
     selected: List<Boolean>,
     playing: List<Boolean> = emptyList()
@@ -1473,11 +1456,11 @@ internal fun oneTickIndex(
     return selected.indexOfFirst { it }
 }
 
-/** Subtitle tick owner (1.23.29): Auto mode ticks
- *  Auto only (the playing language row does not
- *  also tick); Off ticks Off only; a manual pick
- *  ticks that language row only. Returns
- *  "auto" / "off" / the option index as string. */
+/** Subtitle tick user (1.23.29): Auto mode ticks
+ * Auto only (the playing language row does not
+ * also tick); Off ticks Off only; a manual pick
+ * ticks that language row only. Returns
+ * "auto" / "off" / the option index as string. */
 internal fun subtitleTickOwner(
     mode: String,
     manualPick: Boolean,
@@ -1490,12 +1473,12 @@ internal fun subtitleTickOwner(
 }
 
 /** Dedupe ready/pending/dropped by slotId
- *  (1.23.29): ready > failed > pending for the
- *  SAME slotId; distinct slotIds (twins with the
- *  same name) are all kept; slotless rows keep
- *  their own identity and are never merged by
- *  name here. Returns (pendingKept, droppedKept)
- *  as indices into the given lists. Pure. */
+ * : ready > failed > pending for the
+ * SAME slotId; distinct slotIds (twins with the
+ * same name) are all kept; slotless rows keep
+ * their own identity and are never merged by
+ * name here. Returns (pendingKept, droppedKept)
+ * as indices into the given lists. Pure. */
 internal fun dedupeSlotIndices(
     readySlotIds: Collection<String>,
     pending: List<Pair<String, Boolean>>,
@@ -1550,8 +1533,8 @@ internal fun qualityLanguageInName(name: String): String =
     } ?: ""
 
 /** One first-choice row: a type, split by language
- *  only where that type has more than one stated
- *  language. Counts are the frozen snapshot's. */
+ * only where that type has more than one stated
+ * language. Counts are the frozen snapshot's. */
 internal data class QualityTypeChoice(
     val key: String,
     val type: String,
@@ -1657,9 +1640,9 @@ internal fun buildQualityTypeChoices(
 }
 
 /** Does a ready block belong to this choice? A
- *  non-split choice (key == type) takes every
- *  language of the type; a split choice takes only
- *  its language (blank = unstated only). */
+ * non-split choice (key == type) takes every
+ * language of the type; a split choice takes only
+ * its language (blank = unstated only). */
 internal fun qualityChoiceMatches(
     choice: QualityTypeChoice,
     type: String,
@@ -1672,7 +1655,7 @@ internal fun qualityChoiceMatches(
 }
 
 /** Now Playing line: server, type, language and
- *  quality, each stated once, blanks skipped. */
+ * quality, each stated once, blanks skipped. */
 internal fun nowPlayingLabel(
     server: String,
     type: String,
@@ -1720,12 +1703,12 @@ internal fun serverAccountingLabel(
 ).joinToString(" \u00b7 ")
 
 /** Frozen Quality snapshot: background arrivals do
- *  not change the open panel (no ghost/repeat/count
- *  churn). An empty snapshot fills once; an explicit
- *  user refresh (Load all) appends new rows and
- *  updates an existing slot's content in place
- *  when it fails/fills — shown rows keep place,
- *  never a continuous whole-list replacement. */
+ * not change the open panel (no ghost/repeat/count
+ * churn). An empty snapshot fills once; an explicit
+ * user refresh (Load all) appends new rows and
+ * updates an existing slot's content in place
+ * when it fails/fills — shown rows keep place,
+ * never a continuous whole-list replacement. */
 internal data class QualityPanelSnapshot(
     val rows: List<StreamEngine.QualityPanelRow>,
     val pending:
@@ -1751,17 +1734,17 @@ internal fun frozenQualitySnapshot(
 }
 
 /** Snapshot merge on an explicit refresh tick:
- *  existing rows keep their exact place, but an
- *  existing slot's CONTENT updates in place when
- *  it fails or fills (gate P1-1) — a pending slot
- *  that failed shows failed with its reason, a
- *  slot that filled leaves pending/dropped for
- *  its ready row (same fixed-slot key), and a
- *  dropped slot that answered leaves dropped.
- *  Only genuinely new slots append; a slot absent
- *  from every fresh list keeps its shown row
- *  (fresh may be a partial union, never a reason
- *  to ghost-delete a server). */
+ * existing rows keep their exact place, but an
+ * existing slot's CONTENT updates in place when
+ * it fails or fills — a pending slot
+ * that failed shows failed with its reason, a
+ * slot that filled leaves pending/dropped for
+ * its ready row (same fixed-slot key), and a
+ * dropped slot that answered leaves dropped.
+ * Only genuinely new slots append; a slot absent
+ * from every fresh list keeps its shown row
+ * (fresh may be a partial union, never a reason
+ * to ghost-delete a server). */
 internal fun appendQualitySnapshot(
     current: QualityPanelSnapshot,
     fresh: QualityPanelSnapshot
@@ -1892,11 +1875,11 @@ internal fun appendQualitySnapshot(
 }
 
 /** Quality pages: ONE list at a time. The server
- *  list is the landing page (no mandatory type
- *  gate); qualities and the type filter are pages
- *  Back returns from to the server list. CHOICES /
- *  SERVERS stay as legacy aliases of TYPE_FILTER /
- *  SERVER_LIST for older callers. */
+ * list is the landing page (no mandatory type
+ * gate); qualities and the type filter are pages
+ * Back returns from to the server list. CHOICES /
+ * SERVERS stay as legacy aliases of TYPE_FILTER /
+ * SERVER_LIST for older callers. */
 internal enum class QualityPage {
     SERVER_LIST, SERVER_QUALITIES, TYPE_FILTER
 }
@@ -1916,8 +1899,8 @@ internal fun QualityStage.toPage(): QualityPage =
     }
 
 /** Back inside Quality: qualities/filter return to
- *  the server list (focus restored to the row that
- *  opened them); the server list leaves Quality. */
+ * the server list (focus restored to the row that
+ * opened them); the server list leaves Quality. */
 internal fun qualityBackAction(
     stage: QualityStage,
     expanded: Boolean = false
@@ -1939,8 +1922,8 @@ internal fun qualityBackAction(
 }
 
 /** Server-list accounting: every listed row is
- *  exactly one of ready / not tried / failed /
- *  playing, and playing is at most one. */
+ * exactly one of ready / not tried / failed /
+ * playing, and playing is at most one. */
 internal data class ServerAccounting(
     val ready: Int,
     val notTried: Int,
@@ -1968,8 +1951,8 @@ internal fun serverAccounting(
 }
 
 /** Type filter row shows only when it can help:
- *  at least two known types and under half the
- *  servers untyped. Never a "Not stated" bucket. */
+ * at least two known types and under half the
+ * servers untyped. Never a "Not stated" bucket. */
 internal fun showTypeFilter(types: List<String>): Boolean {
     if (types.isEmpty()) return false
     val known = types.filter { it.isNotBlank() }
@@ -1978,9 +1961,9 @@ internal fun showTypeFilter(types: List<String>): Boolean {
 }
 
 /** Dropped rows already carried by a pending row
- *  (same slotId) are the same server once; slotless
- *  dropped rows keep their name identity. Returns
- *  indices into [droppedSlotIds] to keep. */
+ * (same slotId) are the same server once; slotless
+ * dropped rows keep their name identity. Returns
+ * indices into [droppedSlotIds] to keep. */
 internal fun dedupeDroppedIndices(
     droppedSlotIds: List<String>,
     pendingSlotIds: Collection<String>
@@ -1996,8 +1979,8 @@ internal fun dedupeDroppedIndices(
 }
 
 /** Next server for the explicit serial Load all:
- *  first untried, never a failed/429 row, never
- *  one already attempted this run. */
+ * first untried, never a failed/429 row, never
+ * one already attempted this run. */
 internal fun nextLoadAllPending(
     pending:
         List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>,
@@ -2008,13 +1991,13 @@ internal fun nextLoadAllPending(
     }
 
 /** Subtitle pages: one list at a time, Back
- *  returns to MAIN with focus on the opening row. */
+ * returns to MAIN with focus on the opening row. */
 internal enum class SubtitleSubPage {
     MAIN, DONOR_PICK, SYNC, STYLE, SIZE, POSITION, COLOR
 }
 
 /** Load-all must stop on a rate limit: hammering a
- *  429 gets the app banned (owner rule). */
+ * 429 gets the app banned (user rule). */
 internal fun loadAllRateLimited(
     pending:
         List<com.xanyme.app.data.ExtensionBridge.PendingServerRow>
@@ -2039,7 +2022,6 @@ internal fun loadAllRateLimited(
  * so a re-registered panel never leaves a stale
  * handler behind; main-thread only (key dispatch
  * and composition both run there).
- */
 internal object PlayerPanelBackLadder {
     private val handlers = mutableListOf<() -> Boolean>()
 
@@ -2050,8 +2032,8 @@ internal object PlayerPanelBackLadder {
     }
 
     /** Step one page back inside the panel. True =
-     *  stepped (consume the press); false = no panel
-     *  open or already top level (caller closes). */
+     * stepped (consume the press); false = no panel
+     * open or already top level (caller closes). */
     fun stepBack(): Boolean =
         handlers.lastOrNull()?.invoke() == true
 }
